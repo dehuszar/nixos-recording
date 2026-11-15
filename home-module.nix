@@ -733,6 +733,14 @@ let
   osci-installer = pkgs.callPackage ./packages/osci-installer.nix {
     src = osci-installer-src;
   };
+
+  # --- Bitwig backup/restore (rclone → wasabi S3) ---
+  # Paired scripts sharing the bucket layout under
+  # wasabi:sideffectstudios/Bitwig Studio (+/.BitwigStudio); see
+  # packages/bitwig-{backup,restore}.nix.
+  bitwig-backup = pkgs.callPackage ./packages/bitwig-backup.nix { };
+
+  bitwig-restore = pkgs.callPackage ./packages/bitwig-restore.nix { };
 in
 {
   home.packages = [
@@ -747,6 +755,8 @@ in
     uhe-dependencies # GC root — keeps all u-he shared libraries alive
     uhe-install # installer script (run manually or via activation)
     osci-installer # license-activating installer/updater for sosci
+    bitwig-backup # rclone push of ~/Bitwig Studio + ~/.BitwigStudio to S3
+    bitwig-restore # additive restore (per-project/presets/all) from that backup
   ];
 
   xdg.desktopEntries.stemdeck = {
