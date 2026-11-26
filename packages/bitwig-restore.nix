@@ -8,7 +8,11 @@
 #   bitwig-restore [-n] [-f] ls [subdir]      list backup contents + mtimes
 #   bitwig-restore [-n] [-f] project <folder> one folder under Projects/
 #   bitwig-restore [-n] [-f] projects         all of Projects/
-#   bitwig-restore [-n] [-f] presets          all of Presets/
+#   bitwig-restore [-n] [-f] library          all of Library/ (Presets,
+#                                             .settings, Impulses, Samples,
+#                                             Templates)
+#   bitwig-restore [-n] [-f] presets          Library/Presets only
+#   bitwig-restore [-n] [-f] extensions       Extensions/ only
 #   bitwig-restore [-n] [-f] all              entire "Bitwig Studio" folder,
 #                                             recursively
 #   bitwig-restore [-n] [-f] meta             ~/.BitwigStudio app metadata
@@ -39,7 +43,10 @@ writeShellApplication {
       project <folder>   restore one folder from Projects/ (exact name as
                          shown by: bitwig-restore ls Projects)
       projects           restore all of Projects/
-      presets            restore all of Presets/
+      library            restore all of Library/ (Presets, .settings,
+                         Impulses, Samples, Templates)
+      presets            restore Library/Presets only
+      extensions         restore Extensions/ only
       all                restore the entire "Bitwig Studio" folder, recursively
       meta               restore ~/.BitwigStudio (app metadata/settings)
 
@@ -76,7 +83,7 @@ writeShellApplication {
           fi
           proj_name="$2"; shift
           ;;
-        projects|presets|all|meta) command="$1" ;;
+        projects|library|presets|extensions|all|meta) command="$1" ;;
         *) echo "unknown argument: $1" >&2; usage; exit 1 ;;
       esac
       shift
@@ -147,8 +154,10 @@ writeShellApplication {
         fi
         restore "$src" "$LOCAL_DATA/Projects/$proj_name"
         ;;
-      projects) restore "$BASE/Projects" "$LOCAL_DATA/Projects" ;;
-      presets)  restore "$BASE/Presets" "$LOCAL_DATA/Presets" ;;
+      projects)   restore "$BASE/Projects" "$LOCAL_DATA/Projects" ;;
+      library)    restore "$BASE/Library" "$LOCAL_DATA/Library" ;;
+      presets)    restore "$BASE/Library/Presets" "$LOCAL_DATA/Library/Presets" ;;
+      extensions) restore "$BASE/Extensions" "$LOCAL_DATA/Extensions" ;;
       all)      restore "$BASE" "$LOCAL_DATA" ;;
       meta)     restore "$REMOTE_META" "$LOCAL_META" ;;
     esac
