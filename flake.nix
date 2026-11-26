@@ -43,6 +43,7 @@
         ntx-flash = ntxFlash;
         bitwig-backup = pkgs.callPackage ./packages/bitwig-backup.nix { };
         bitwig-restore = pkgs.callPackage ./packages/bitwig-restore.nix { };
+        recording-doctor = pkgs.callPackage ./packages/recording-doctor.nix { };
       };
     };
 }

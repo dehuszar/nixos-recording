@@ -1,0 +1,21 @@
+Locally-downloaded installers for the AUDIO/recording stack only — the
+repo-wide convention is one gitignored sources/ per consuming flake (see
+~/nix/nixos-config/sources/README.md); non-audio blobs (e.g. tldraw)
+belong in that repo's own sources/, not here.
+
+Consumers live in this flake:
+
+  home-module.nix
+    - vcvrack-pro-src     RackPro-2.6.6-lin-x64.zip
+    - pianoteqSrc         pianoteq_setup_v924.tar.xz
+    - uhe-install         Diva/Repro/Satin/Twangstrom/Uhbik tarballs
+    - osci-installer-src  osci-installer  (license-activating installer for
+                          sosci; run it once to install sosci itself)
+
+Everything here except this README is gitignored — these are uncommitted,
+machine-local binaries.  After placing new files, `make switch` in
+~/nix/nixos-config picks them up (the flake reads them via
+builtins.getEnv "HOME", which is why `make switch` passes --impure).
+
+For pianoteq, `make sources-prefetch` (in nixos-config) computes the
+nix-prefetch hash once a new tarball appears.

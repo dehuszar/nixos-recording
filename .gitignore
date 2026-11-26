@@ -1,0 +1,4 @@
+
+# locally-downloaded proprietary installers — never commit
+sources/*
+!sources/README.md

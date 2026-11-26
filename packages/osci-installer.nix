@@ -10,7 +10,7 @@
 # on later runs (which doubles as the update mechanism).
 #
 # The installer binary itself is a locally-purchased copy kept outside the
-# store in nixos-config/sources/ (same pattern as pianoteq/vcvrack-pro),
+# store in this flake's sources/ (same pattern as pianoteq/vcvrack-pro),
 # passed in via `src`.
 #
 # Runtime note: the app dlopen()s UNVERSIONED sonames
