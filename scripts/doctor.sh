@@ -96,8 +96,11 @@ fi
 if [ -d "$HOME/.wine/drive_c/Program Files/Scaler Music" ]; then
   DLO=$(wine reg query 'HKCU\Software\Wine\DllOverrides' 2>/dev/null || true)
   MISSING=""
+  # NB: winetricks writes native-only overrides with a leading '*' (e.g.
+  # "*dxgi    REG_SZ    native"); allow '*' and accept native or
+  # native,builtin as enabled.
   for dll in dxgi d3d9 d3d10core d3d11; do
-    printf '%s' "$DLO" | grep -qiE "^[[:space:]]*${dll}[[:space:]]+REG_SZ[[:space:]]+native" || MISSING="$MISSING $dll"
+    printf '%s' "$DLO" | grep -qiE "^[[:space:]]*\*?${dll}[[:space:]]+REG_SZ[[:space:]]+native" || MISSING="$MISSING $dll"
   done
   if [ -z "$MISSING" ]; then
     pass "DXVK overrides present in ~/.wine (dxgi/d3d9/d3d10core/d3d11 = native)"
