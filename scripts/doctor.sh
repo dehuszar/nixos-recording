@@ -191,7 +191,11 @@ fi
 
 echo
 if [ "$FAILURES" -eq 0 ]; then
-  echo "All checks passed${CLOUD:+ (cloud check included)}."
+  if [ "$CLOUD" -eq 1 ]; then
+    echo "All checks passed (cloud check included)."
+  else
+    echo "All checks passed."
+  fi
 else
   echo "$FAILURES check(s) FAILED."
 fi

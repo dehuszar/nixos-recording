@@ -380,16 +380,57 @@ let
   };
 
   # --- yabridge-bottles-wineloader ---
-  # Wraps the upstream wineloader.sh but uses wine64 instead of wine because
-  # kron4ek runners ship a 32-bit `wine` dispatcher that can't run on NixOS
-  # (no /lib/ld-linux.so.2).  See:
-  # https://github.com/microfortnight/yabridge-bottles-wineloader
-  # The shell body lives in scripts/wineloader.sh and is read verbatim, so
-  # no Nix-string escaping rules apply — avoiding the `${"..."}` trap that
-  # silently corrupted WINEDEBUG above (see YABRIDGE-EZDRUMMER-SESSION.md #12).
+  # wine64-only shim used by yabridge as $WINELOADER (see wineloader below).
+  # Host libraries the Bottles-runner wine dlopen()s for GUI + audio:
+  # freetype/fontconfig (fonts), the X11 stack (winex11.drv), the Wayland
+  # stack (wayland provides libwayland-*.so) + libdecor (winewayland.drv —
+  # preferred automatically when XDG_CURRENT_DESKTOP is set, as on mango),
+  # GL/Vulkan, dbus (portal), alsa/pulse.  Injected into wineloader as
+  # WINERUNTIME_LD_LIBRARY_PATH; without it wine cannot load any window
+  # driver ("nodrv_CreateWindow") and GUI processes die before drawing a
+  # window.
+  wine-runtime-libs = with pkgs; [
+    alsa-lib
+    dbus
+    fontconfig
+    freetype
+    glib
+    # wine's kernel-ish services dlopen these: wineusb/winehid →
+    # libudev.so.1 (lives in systemd's lib output), crypt32/pfx →
+    # libgnutls.so.30.  Missing them gives 0xc0000135 (DLL_NOT_FOUND)
+    # during wineboot/explorer init — which cascades into the persistent
+    # nodrv_CreateWindow from the respawned explorer process.
+    gnutls
+    (lib.getLib systemd)
+    libdecor
+    libGL
+    libpulseaudio
+    libxcursor
+    libxdamage
+    libxext
+    libxfixes
+    libxi
+    libxinerama
+    libxrandr
+    libxrender
+    libxcb
+    libx11
+    vulkan-loader
+    wayland
+    xdg-utils
+  ];
+
   wineloader = pkgs.writeShellApplication {
     name = "wineloader.sh";
     runtimeInputs = [ pkgs.yq ];
+    # The shell body lives in scripts/wineloader.sh and is read verbatim, so
+    # no Nix-string escaping rules apply — avoiding the `${"..."}` trap that
+    # silently corrupted WINEDEBUG (see YABRIDGE-EZDRUMMER-SESSION.md #12).
+    # kron4ek runners ship a 32-bit `wine` dispatcher that can't run on NixOS
+    # (no /lib/ld-linux.so.2), hence wine64-only: https://github.com/microfortnight/yabridge-bottles-wineloader
+    runtimeEnv = {
+      WINERUNTIME_LD_LIBRARY_PATH = lib.makeLibraryPath wine-runtime-libs;
+    };
     text = builtins.readFile ./scripts/wineloader.sh;
   };
 
@@ -637,6 +678,15 @@ let
   # Smoke-test script for this stack; run after every switch and whenever a
   # Bottles runner or yabridge update lands.  See scripts/doctor.sh.
   recording-doctor = pkgs.callPackage ./packages/recording-doctor.nix { };
+
+  # Windows-installer front-end for the VST bottle (wineloader + yabridgectl
+  # sync + doctor in one go).  See scripts/install-to-bottles.sh.
+  install-to-bottles = pkgs.callPackage ./packages/install-to-bottles.nix { };
+
+  # winetricks, wired to the bottle's runner via explicit WINE_BIN /
+  # WINESERVER_BIN (the wrapper-incompatible auto-derivation is why
+  # WINE=wineloader.sh winetricks prints "wineserver not found").
+  bottle-winetricks = pkgs.callPackage ./packages/bottle-winetricks.nix { };
 in
 {
   home.packages = [
@@ -654,6 +704,13 @@ in
     bitwig-backup # rclone push of ~/Bitwig Studio + ~/.BitwigStudio to S3
     bitwig-restore # additive restore (per-project/presets/all) from that backup
     recording-doctor # post-switch smoke tests for all of the above
+    install-to-bottles # install-to-bottles.sh <setup.exe> for Windows plugins
+    pkgs.innoextract # unpack Inno Setup installers (Scaler/Valhalla-class)
+                      # without running them:
+                      #   innoextract -e -I app <setup.exe> -o /tmp/x
+    bottle-winetricks # bottle-winetricks.sh <verb> — winetricks wired to
+                      # the Bottles runner (plain WINE=wineloader.sh fails:
+                      # winetricks can't derive wineserver from a wrapper)
   ];
 
   xdg.desktopEntries.stemdeck = {

@@ -7,9 +7,15 @@
 # wine — which NixOS does not otherwise provide for these binaries.
 #
 # Nix wiring: pkgs.writeShellApplication { name = "wineloader.sh"; text =
-# builtins.readFile ./scripts/wineloader.sh; runtimeInputs = [ yq ]; }
-# see ../home-module.nix.  writeShellApplication supplies PATH for `yq`,
+# builtins.readFile ./scripts/wineloader.sh; runtimeInputs = [ yq ];
+# runtimeEnv = { WINERUNTIME_LD_LIBRARY_PATH = ...; }; }  see ../home-module.nix.  writeShellApplication supplies PATH for `yq`,
 # coreutils, and bash, and re-execs this script with its own arguments.
+#
+# WINERUNTIME_LD_LIBRARY_PATH: kron4ek/soda runners expect *host* GUI libs
+# (libfreetype, libX11 & co.) on the loader path — without them wine
+# prints "Wine cannot find the FreeType font library" and
+# nodrv_CreateWindow, and any installer/GUI process dies before it can
+# draw a window.  Nix injects the store paths of those libraries here.
 #
 # NOTE FOR EDITORS: keep Nix interpolation OUT of this file.  Because it is
 # read with builtins.readFile, the shell text below is exactly what runs —
@@ -54,7 +60,7 @@ exec_runner_wine64() {
 $runner_root/lib/wine/x86_64-unix:\
 $runner_root/lib64:\
 $runner_root/lib:\
-${LD_LIBRARY_PATH:-}"
+${WINERUNTIME_LD_LIBRARY_PATH:-}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
   # Wine debug logging — +seh catches structured exceptions (crashes),
   # +timestamp correlates with DAW timeouts.  Overridable from the caller.
@@ -87,6 +93,23 @@ find_wine64() {
   done
   return 1
 }
+
+# WINEPREFIX normalization: session variables don't reach every context
+# (systemd services, manual runs from shells that never sourced them, and
+# GUI launchers predating environment.d).  If the variable is missing or
+# points somewhere without a bottle.yml, fall back to this config's VST
+# bottle — the same fallback recording-doctor and install-to-bottles.sh
+# use.  A corrupted (newline-containing) pasted value is discarded too.
+WINEPREFIX_DEFAULT="$HOME/.local/share/bottles/bottles/VST-Plugins-Default"
+if [[ "${WINEPREFIX:-}" == *$'\n'* ]]; then
+  echo "wineloader: WINEPREFIX contains a newline; ignoring it" >&2
+  WINEPREFIX=""
+fi
+if [ ! -e "${WINEPREFIX:-/nonexistent}/bottle.yml" ] && [ -e "$WINEPREFIX_DEFAULT/bottle.yml" ]; then
+  WINEPREFIX="$WINEPREFIX_DEFAULT"
+  echo "wineloader: using default bottle prefix $WINEPREFIX" >&2
+fi
+export WINEPREFIX
 
 if [[ -e "${WINEPREFIX:-}/bottle.yml" ]]; then
   RUNNER=$(yq -r ".Runner" "${WINEPREFIX}/bottle.yml")
