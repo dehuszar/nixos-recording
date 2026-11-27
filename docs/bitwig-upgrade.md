@@ -42,13 +42,17 @@ to pin whatever we actually run (currently 6.1.7).
 - `bitwig-studio-wrapped` (symlinkJoin + wrapProgram) exports
   `RACK_SYSTEM_DIR` + `LD_LIBRARY_PATH` so VCV Rack's CLAP/VST3 and the
   yabridge chainloaders resolve inside Bitwig's process.
-- yabridge/Wine selection goes through `WINELOADER`
-  (`scripts/wineloader.sh`) → Bottles runner; nothing Bitwig-related to
-  change here when bumping the DAW version.
+- yabridge/Wine is whatever nixpkgs' `pkgs.yabridge` bakes into
+  `yabridge-host.exe` (`wineWow64Packages.yabridge`); the same build is on
+  PATH for installers. Nothing Bitwig-related to change here when bumping
+  the DAW version. (Historical: until 2026-11 this went through a
+  `WINELOADER` → wineloader.sh → Bottles-runner shim; retired per
+  docs/host-wine-migration.md.)
 
 ## If a version bump breaks plugins
 
 Run `recording-doctor` first — it separates the usual culprits:
 dangling `~/.local/share/yabridge` links (activation), missing
-`/lib/ld-linux.so.2` (system activation), runner missing after a Bottles
-update (`bottle.yml` Runner check), and stale shell env.
+`/lib/ld-linux.so.2` (system activation), a PATH wine that is *not* the
+build baked into `yabridge-host.exe` (nixpkgs drift), stale `WINEPREFIX`/
+`WINELOADER` exports, and unregistered prefix dirs (`yabridgectl status`).

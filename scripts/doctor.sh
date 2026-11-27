@@ -19,19 +19,16 @@ skip() { printf '  \033[33mSKIP\033[0m  %s\n' "$*"; }
 section() { printf '\n== %s ==\n' "$*"; }
 
 CLOUD=0
-# WINEPREFIX handling: fall back to the standard VST bottle prefix when this
-# shell hasn't loaded the home-manager session variables, and refuse an
-# obviously mangled value (a pasted export once embedded a literal newline
-# inside "VST-Plugins-Default", which silently defeats every path check).
-WINEPREFIX_DEFAULT="$HOME/.local/share/bottles/bottles/VST-Plugins-Default"
+# The host-wine stack uses the DEFAULT prefix (~/.wine) and no WINELOADER /
+# WINEPREFIX session variables anymore — nixpkgs' yabridge bakes its own
+# WINELOADER into yabridge-host.exe.  If WINEPREFIX is set in this shell it
+# is probably a stale export from the old Bottles session; warn but don't
+# normalize (docs/host-wine-migration.md).
 if [[ "${WINEPREFIX:-}" == *$'\n'* ]]; then
-  fail "WINEPREFIX contains a newline (corrupted paste?) — using default instead"
-  WINEPREFIX="$WINEPREFIX_DEFAULT"
-elif [ ! -e "${WINEPREFIX:-/nonexistent}/bottle.yml" ] && [ -e "$WINEPREFIX_DEFAULT/bottle.yml" ]; then
-  printf '  \033[33mNOTE\033[0m  WINEPREFIX=%q has no bottle.yml; using default\n' "${WINEPREFIX:-}"
-  WINEPREFIX="$WINEPREFIX_DEFAULT"
+  fail "WINEPREFIX contains a newline (corrupted paste?) — unset it"
+elif [ -n "${WINEPREFIX:-}" ]; then
+  printf '  \033[33mNOTE\033[0m  WINEPREFIX=%q is set — expected unset (default ~/.wine). Log out/in or unset it.\n' "$WINEPREFIX"
 fi
-export WINEPREFIX
 for arg in "$@"; do
   case "$arg" in
     --cloud) CLOUD=1 ;;
@@ -57,60 +54,38 @@ else
   fail "bitwig-studio not on PATH (home-manager not activated?)"
 fi
 
-section "Wineloader / Bottles runners"
-if command -v wineloader.sh >/dev/null; then
-  pass "wineloader.sh installed"
-else
-  fail "wineloader.sh not on PATH (home.activation not re-run after switch?)"
-fi
-
-if [ -n "${WINELOADER:-}" ]; then
-  pass "WINELOADER=$WINELOADER"
-else
-  fail "WINELOADER unset in this shell — log out/in, or launch Bitwig from the session"
-fi
-
-if [ -z "${WINEPREFIX:-}" ]; then
-  skip "WINEPREFIX unset and no default prefix found"
-elif [ ! -e "$WINEPREFIX/bottle.yml" ]; then
-  fail "bottle.yml not found under WINEPREFIX=$WINEPREFIX"
-else
-  RUNNER=$(awk -F': *' 'tolower($1)=="runner"{print $2}' "$WINEPREFIX/bottle.yml" | tr -d "\r'\"")
-  if [ -n "$RUNNER" ]; then
-    pass "bottle.yml Runner: $RUNNER"
-    FOUND=""
-    for cand in \
-      "$HOME/.local/share/bottles/runners/$RUNNER/files/bin/wine64" \
-      "$HOME/.local/share/bottles/runners/$RUNNER/dist/bin/wine64" \
-      "$HOME/.local/share/bottles/runners/$RUNNER/bin/wine64" \
-      "$HOME/.local/share/bottles/runners/$RUNNER/lib/wine/x86_64-unix/wine64"; do
-      [ -x "$cand" ] && { FOUND="$cand"; break; }
-    done
-    if [ -n "$FOUND" ]; then
-      ver=$("$FOUND" --version 2>&1 | head -1)
-      if [ -n "$ver" ]; then
-        pass "runner wine64 executes: $ver"
-      else
-        fail "runner wine64 found but --version produced no output"
-      fi
-    else
-      fail "runner '$RUNNER' wine64 not found in any known layout — Bottles update moved/removed it?"
-    fi
-  else
-    fail "no Runner key in $WINEPREFIX/bottle.yml"
-  fi
-fi
-
-section "Wineloader end-to-end"
-if command -v wineloader.sh >/dev/null && [ -n "${WINEPREFIX:-}" ]; then
-  OUT=$(wineloader.sh --version 2>&1 | tail -1)
+section "Host wine (nixpkgs yabridge-patched)"
+if command -v wine >/dev/null; then
+  WINE_PATH=$(readlink -f "$(command -v wine)")
+  OUT=$(wine --version 2>&1 | tail -1 || true)
   if printf '%s' "$OUT" | grep -q '^wine-'; then
-    pass "wineloader.sh --version -> $OUT"
+    pass "wine on PATH: $OUT"
+    printf '        %s\n' "$WINE_PATH"
   else
-    fail "wineloader.sh --version -> '$OUT' (expected wine-*)"
+    fail "wine --version -> '$OUT' (expected wine-*)"
+  fi
+  # The bridge host and the CLI must be the SAME wine build, or installers
+  # and yabridge spawn against different prefixes/hives.  The WINELOADER
+  # path is baked by the nixpkgs build into yabridge-host.exe (the winegcc
+  # loader) — NOT the .exe.so PE binary — as a null-terminated string.
+  HOST_EXE="$HOME/.local/share/yabridge/yabridge-host.exe"
+  BAKED=$( [ -e "$HOST_EXE" ] && tr '\0' '\n' < "$HOST_EXE" \
+           | grep -m1 -o '/nix/store/[^/]*wine[^/]*/bin/wine' || true )
+  if [ -z "$BAKED" ]; then
+    fail "no baked WINELOADER found in $HOST_EXE (farm not from nixpkgs yabridge?)"
+  elif [ "$BAKED" = "$WINE_PATH" ]; then
+    pass "yabridge-host.exe bakes the same wine as PATH"
+  else
+    fail "wine drift: PATH=$WINE_PATH baked=$BAKED — pkgs differ between pins?"
   fi
 else
-  skip "cannot run end-to-end wineloader check here"
+  fail "wine not on PATH (pkgs.wineWow64Packages.yabridge missing from home.packages?)"
+fi
+
+if [ -d "$HOME/.wine/drive_c" ]; then
+  pass "default prefix ~/.wine/drive_c exists"
+else
+  skip "$HOME/.wine not created yet — run: wineboot -i (expected right after the switch)"
 fi
 
 section "yabridge"
@@ -130,6 +105,17 @@ for dir in "$HOME/.vst3/yabridge" "$HOME/.vst/yabridge" "$HOME/.clap/yabridge"; 
 done
 if command -v yabridgectl >/dev/null; then
   pass "yabridgectl on PATH"
+  ST=$(yabridgectl status 2>&1 || true)
+  if printf '%s' "$ST" | grep -q 'bottles'; then
+    fail "yabridgectl still scans bottle paths — yabridgectl remove <dir>, then sync"
+  elif printf '%s' "$ST" | grep -Eq '✓|✗|enabled'; then
+    pass "yabridgectl status parses; enabled dirs: $(printf '%s' "$ST" | grep -c '✓')"
+    if [ -d "$HOME/.wine/drive_c" ] && ! printf '%s' "$ST" | grep -q "$HOME/.wine/drive_c"; then
+      fail "host-wine prefix not among yabridgectl's scanned dirs — run: yabridgectl add ~/.wine/drive_c && yabridgectl sync"
+    fi
+  else
+    skip "yabridgectl reports no scan dirs yet (run: wine-install or yabridgectl sync)"
+  fi
 else
   fail "yabridgectl not on PATH"
 fi

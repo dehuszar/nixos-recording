@@ -44,8 +44,11 @@
         bitwig-backup = pkgs.callPackage ./packages/bitwig-backup.nix { };
         bitwig-restore = pkgs.callPackage ./packages/bitwig-restore.nix { };
         recording-doctor = pkgs.callPackage ./packages/recording-doctor.nix { };
-        install-to-bottles = pkgs.callPackage ./packages/install-to-bottles.nix { };
-        bottle-winetricks = pkgs.callPackage ./packages/bottle-winetricks.nix { };
+        wine-install = pkgs.callPackage ./packages/wine-install.nix { };
+        wine-backup = pkgs.callPackage ./packages/wine-backup.nix { };
+        wine-restore = pkgs.callPackage ./packages/wine-restore.nix { };
+        sources-backup = pkgs.callPackage ./packages/sources-backup.nix { };
+        sources-restore = pkgs.callPackage ./packages/sources-restore.nix { };
       };
     };
 }

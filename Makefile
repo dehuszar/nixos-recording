@@ -2,7 +2,7 @@
 #
 # All targets here act on this flake only; run them from this directory.
 
-.PHONY: sources-prefetch bitwig-hash doctor
+.PHONY: sources-prefetch bitwig-hash doctor lint
 
 # --- Proprietary sources ----------------------------------------------------
 #
@@ -39,3 +39,12 @@ bitwig-hash:
 doctor:
 	nix build --impure '.#recording-doctor'
 	./result/bin/recording-doctor
+
+# --- Pre-switch checks --------------------------------------------------------
+# writeShellApplication shellcheck-gates every drv at build time; catch
+# findings here instead of behind an em-dash commitBuffer crash in the
+# builder.  (Inline text = '' blocks in home-module.nix are not covered;
+# keep quoted strings free of leading ~ there too.)
+
+lint:
+	@shellcheck scripts/*.sh && echo "shellcheck: all scripts clean"

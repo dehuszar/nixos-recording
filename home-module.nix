@@ -9,8 +9,6 @@
   ...
 }:
 let
-  bottles-overridden = pkgs.bottles.override { removeWarningPopup = true; };
-
   # --- Bitwig Studio 6.1.7 (override nixpkgs version) ---
   bitwig-studio6-overridden = pkgs.bitwig-studio6.overrideAttrs (oldAttrs: rec {
     version = "6.1.7";
@@ -379,60 +377,14 @@ let
     '';
   };
 
-  # --- yabridge-bottles-wineloader ---
-  # wine64-only shim used by yabridge as $WINELOADER (see wineloader below).
-  # Host libraries the Bottles-runner wine dlopen()s for GUI + audio:
-  # freetype/fontconfig (fonts), the X11 stack (winex11.drv), the Wayland
-  # stack (wayland provides libwayland-*.so) + libdecor (winewayland.drv —
-  # preferred automatically when XDG_CURRENT_DESKTOP is set, as on mango),
-  # GL/Vulkan, dbus (portal), alsa/pulse.  Injected into wineloader as
-  # WINERUNTIME_LD_LIBRARY_PATH; without it wine cannot load any window
-  # driver ("nodrv_CreateWindow") and GUI processes die before drawing a
-  # window.
-  wine-runtime-libs = with pkgs; [
-    alsa-lib
-    dbus
-    fontconfig
-    freetype
-    glib
-    # wine's kernel-ish services dlopen these: wineusb/winehid →
-    # libudev.so.1 (lives in systemd's lib output), crypt32/pfx →
-    # libgnutls.so.30.  Missing them gives 0xc0000135 (DLL_NOT_FOUND)
-    # during wineboot/explorer init — which cascades into the persistent
-    # nodrv_CreateWindow from the respawned explorer process.
-    gnutls
-    (lib.getLib systemd)
-    libdecor
-    libGL
-    libpulseaudio
-    libxcursor
-    libxdamage
-    libxext
-    libxfixes
-    libxi
-    libxinerama
-    libxrandr
-    libxrender
-    libxcb
-    libx11
-    vulkan-loader
-    wayland
-    xdg-utils
-  ];
-
-  wineloader = pkgs.writeShellApplication {
-    name = "wineloader.sh";
-    runtimeInputs = [ pkgs.yq ];
-    # The shell body lives in scripts/wineloader.sh and is read verbatim, so
-    # no Nix-string escaping rules apply — avoiding the `${"..."}` trap that
-    # silently corrupted WINEDEBUG (see YABRIDGE-EZDRUMMER-SESSION.md #12).
-    # kron4ek runners ship a 32-bit `wine` dispatcher that can't run on NixOS
-    # (no /lib/ld-linux.so.2), hence wine64-only: https://github.com/microfortnight/yabridge-bottles-wineloader
-    runtimeEnv = {
-      WINERUNTIME_LD_LIBRARY_PATH = lib.makeLibraryPath wine-runtime-libs;
-    };
-    text = builtins.readFile ./scripts/wineloader.sh;
-  };
+  # --- host-wine (nixpkgs' yabridge-patched wine; no Bottles, no shim) ---
+  # pkgs.yabridge builds against wineWow64Packages.yabridge and bakes
+  # WINELOADER="<that wine>/bin/wine" into yabridge-host.exe (postFixup
+  # substituteInPlace), so the bridge needs no wrapper scripts and no env
+  # vars.  We put the SAME wine build on PATH (home.packages) for
+  # installers, winetricks, and recording-doctor.  The old wineloader /
+  # wine-runtime-libs stack (Bottles-runner discovery + LD_LIBRARY_PATH
+  # injection) is gone; see docs/host-wine-migration.md.
 
   # --- u-he plugins (proprietary, downloaded manually) ---
   # u-he blocks automated downloads.  Place each .tar.xz in sources/ and
@@ -539,6 +491,7 @@ let
       set -euo pipefail
 
       SOURCES_DIR="$HOME/nix/nix-flakes/nixos-recording/sources"
+      LICENSE_DIR="$SOURCES_DIR/u-he-licenses"
       UHE_DIR="$HOME/.u-he"
       VST3_DIR="$HOME/.vst3"
       CLAP_DIR="$HOME/.clap"
@@ -606,6 +559,62 @@ let
         fi
       }
 
+      # --- u-he license files (com.u-he.<variation>.user.txt) ---
+      # The registration lives under ~/.u-he/<Product>/ — typically in
+      # Support/, but location/casing varies by product and vintage
+      # (plugin root, name variations, ...).  Keep authoritative copies
+      # under sources/u-he-licenses/<Product>/ — mirroring the relative
+      # path — so they survive any wipe/reinstall (sources/ is gitignored
+      # AND off-loaded by sources-backup).  Runs BOTH ways on every
+      # activation, never overwrites either side:
+      #   install -> stash   (backs up hand-made keys on first run)
+      #   stash   -> install (restores them after a fresh extraction)
+      STASH_COUNT=0
+      RESTORE_COUNT=0
+      sync_uhe_licenses() {
+        local product="$1"
+        local root="$UHE_DIR/$product"
+        local stash="$LICENSE_DIR/$product"
+        local f rel dest_dir
+        # Stash: every license key anywhere in the installed product tree.
+        if [ -d "$root" ]; then
+          while IFS= read -r f; do
+            rel="''${f#"$root"/}"
+            if [ ! -f "$stash/$rel" ]; then
+              mkdir -p "$stash/$(dirname "$rel")"
+              cp -p "$f" "$stash/$rel" \
+                && { echo "    license stashed:  $product/$rel"; STASH_COUNT=$((STASH_COUNT + 1)); } \
+                || echo "    WARN: could not stash $product/$rel (permissions? run as the user, not sudo)" >&2
+            fi
+          done < <(find "$root" -maxdepth 3 -type f -iname 'com.u-he*.user.txt' 2>/dev/null)
+        fi
+        # Restore: mirror the stash back to the same relative location.
+        if [ -d "$stash" ] && [ -d "$root" ]; then
+          while IFS= read -r f; do
+            rel="''${f#"$stash"/}"
+            dest_dir="$root/$(dirname "$rel")"
+            if [ ! -f "$root/$rel" ]; then
+              mkdir -p "$dest_dir"
+              cp -p "$f" "$root/$rel" \
+                && { echo "    license restored: $product/$rel"; RESTORE_COUNT=$((RESTORE_COUNT + 1)); } \
+                || echo "    WARN: could not restore $product/$rel (root-owned plugin dir from the old sudo installs?)" >&2
+            fi
+          done < <(find "$stash" -maxdepth 3 -type f -iname 'com.u-he*.user.txt' 2>/dev/null)
+        fi
+      }
+
+      # Catch keys dropped directly in ~/.u-he/ (no product dir).
+      sync_uhe_root_licenses() {
+        local f
+        while IFS= read -r f; do
+          if [ ! -f "$LICENSE_DIR/''${f##*/}" ]; then
+            mkdir -p "$LICENSE_DIR"
+            cp -p "$f" "$LICENSE_DIR/" \
+              && { echo "    license stashed:  ''${f##*/} (loose in ~/.u-he)"; STASH_COUNT=$((STASH_COUNT + 1)); }
+          fi
+        done < <(find "$UHE_DIR" -maxdepth 1 -type f -iname 'com.u-he*.user.txt' 2>/dev/null)
+      }
+
       echo "== u-he plugin installer =="
       mkdir -p "$UHE_DIR" "$VST3_DIR" "$CLAP_DIR"
 
@@ -614,6 +623,21 @@ let
       install_plugin "Satin_133_15721_Linux.tar.xz"      "Satin-15721"    "Satin"       "1"
       install_plugin "Twangstrom_102_16742_Linux.tar.xz" "Twangstrom-16742" "Twangstrom"  "1"
       install_plugin "Uhbik_200_19684_Linux.tar.xz"      "Uhbik-19684"    "Uhbik"       "0"
+
+      # Licenses for every installed product dir (plus anything already
+      # stashed, so a wiped ~/.u-he gets restored on the next activation).
+      for p in "$UHE_DIR"/*/ "$LICENSE_DIR"/*/; do
+        [ -d "$p" ] || continue
+        sync_uhe_licenses "$(basename "$p")"
+      done
+      sync_uhe_root_licenses
+
+      if [ "''${STASH_COUNT:-0}" -eq 0 ] && [ "''${RESTORE_COUNT:-0}" -eq 0 ] && [ ! -d "$LICENSE_DIR" ]; then
+        echo "  NOTE: no com.u-he.*.user.txt license keys found under $UHE_DIR —"
+        echo "        if your keys live elsewhere, check: find ~/.u-he -iname '*user.txt'"
+        echo "        (per-plugin registration may instead live in ~/.config/U-He or"
+        echo "        be baked into Support/ with a different name; see docs)"
+      fi
 
       echo "== Done. Plugin dirs: $UHE_DIR =="
       ls -1 "$UHE_DIR" 2>/dev/null || true
@@ -676,41 +700,53 @@ let
   bitwig-restore = pkgs.callPackage ./packages/bitwig-restore.nix { };
 
   # Smoke-test script for this stack; run after every switch and whenever a
-  # Bottles runner or yabridge update lands.  See scripts/doctor.sh.
+  # wine or yabridge update lands.  See scripts/doctor.sh.
   recording-doctor = pkgs.callPackage ./packages/recording-doctor.nix { };
 
-  # Windows-installer front-end for the VST bottle (wineloader + yabridgectl
-  # sync + doctor in one go).  See scripts/install-to-bottles.sh.
-  install-to-bottles = pkgs.callPackage ./packages/install-to-bottles.nix { };
+  # Windows-installer front-end for the host-wine prefix: extracts zips, runs
+  # the installer with the yabridge-patched wine, then yabridgectl sync +
+  # doctor in one go.  Successor of install-to-bottles.  See scripts/wine-install.sh.
+  wine-install = pkgs.callPackage ./packages/wine-install.nix { };
 
-  # winetricks, wired to the bottle's runner via explicit WINE_BIN /
-  # WINESERVER_BIN (the wrapper-incompatible auto-derivation is why
-  # WINE=wineloader.sh winetricks prints "wineserver not found").
-  bottle-winetricks = pkgs.callPackage ./packages/bottle-winetricks.nix { };
+  # rclone wasabi backup/restore for the two mutable-state roots this stack
+  # owns: ~/.wine and the flake's sources/.  Same additive semantics as
+  # bitwig-backup/bitwig-restore (which they are modeled on).
+  wine-backup = pkgs.callPackage ./packages/wine-backup.nix { };
+  wine-restore = pkgs.callPackage ./packages/wine-restore.nix { };
+  sources-backup = pkgs.callPackage ./packages/sources-backup.nix { };
+  sources-restore = pkgs.callPackage ./packages/sources-restore.nix { };
 in
 {
   home.packages = [
-    bottles-overridden
     pianoteq
     bitwig-studio-wrapped
     pkgs.neural-amp-modeler-lv2
     pkgs.yabridgectl
     stemdeck
     vcvrack-pro
-    wineloader
+    # The exact wine pkgs.yabridge bakes into yabridge-host.exe — installers
+    # and the bridge use one identical build (bin/wine, wineboot, winecfg,
+    # wineserver on PATH).
+    pkgs.wineWow64Packages.yabridge
+    # Works unmodified now: plain winetricks derives wine/wineserver from the
+    # wine on PATH — the wrapper indirection was the only reason
+    # bottle-winetricks existed.
+    pkgs.winetricks
     uhe-dependencies # GC root — keeps all u-he shared libraries alive
     uhe-install # installer script (run manually or via activation)
     osci-installer # license-activating installer/updater for sosci
     bitwig-backup # rclone push of ~/Bitwig Studio + ~/.BitwigStudio to S3
     bitwig-restore # additive restore (per-project/presets/all) from that backup
+    wine-backup # rclone push of ~/.wine to S3 (quiesces wineserver first)
+    wine-restore # additive restore of ~/.wine from S3
+    sources-backup # rclone push of sources/ (proprietary installers +
+    sources-restore # u-he licenses) — the un-gitignored-data safety net
     recording-doctor # post-switch smoke tests for all of the above
-    install-to-bottles # install-to-bottles.sh <setup.exe> for Windows plugins
+    wine-install # wine-install.sh <setup.exe|zip> — host-wine front-end
+                 # (extracts, installs, yabridgectl sync, doctor)
     pkgs.innoextract # unpack Inno Setup installers (Scaler/Valhalla-class)
                       # without running them:
                       #   innoextract -e -I app <setup.exe> -o /tmp/x
-    bottle-winetricks # bottle-winetricks.sh <verb> — winetricks wired to
-                      # the Bottles runner (plain WINE=wineloader.sh fails:
-                      # winetricks can't derive wineserver from a wrapper)
   ];
 
   xdg.desktopEntries.stemdeck = {
@@ -765,12 +801,8 @@ in
     ".vst3/VCV Rack 2.vst3".source = "${vcvrack-pro}/share/vst3/VCV Rack 2.vst3";
     ".vst3/Pianoteq 9.vst3".source = "${pianoteq}/share/vst3/Pianoteq 9.vst3";
 
-    # yabridge wineloader: the config file sets
-    # WINELOADER=$HOME/.local/bin/wineloader.sh, so that path must exist.
-    ".local/bin/wineloader.sh" = {
-      source = "${wineloader}/bin/wineloader.sh";
-      executable = true;
-    };
+    # yabridge wineloader entry REMOVED (was: ".local/bin/wineloader.sh"):
+    # nixpkgs' yabridge bakes its own WINELOADER into yabridge-host.exe.
 
     # Symlink yabridge chainloaders into ~/.local/share/yabridge/ so
     # yabridgctl can find them (it scans this directory by default).
@@ -805,25 +837,11 @@ in
     run ${sosci-install-fixup}/bin/sosci-install-fixup
   '';
 
-  # Tell yabridge to use wineloader instead of system WINE so it picks up
-  # Bottles runners (Proton, Kron4ek, etc.).  Inlined from the
-  # yabridge-bottles-wineloader flake — this is the only thing it provided.
-  #
-  # WINEPREFIX is included here as belt-and-braces: sessionVariables only
-  # reach login shells, while environment.d is consumed by the systemd user
-  # manager and therefore reaches *every* GUI-launched app (Bitwig, Bottles)
-  # regardless of how the session was started.  Absolute paths are written
-  # at eval time via config.home.homeDirectory — deliberately no `$HOME`
-  # reliance in this file.
-  xdg.configFile."environment.d/wineloader.conf".text = ''
-    WINELOADER=${config.home.homeDirectory}/.local/bin/wineloader.sh
-    WINEPREFIX=${config.home.homeDirectory}/.local/share/bottles/bottles/VST-Plugins-Default
-  '';
-
-  # Export WINELOADER so yabridge (and other tools) can find the wineloader wrapper.
-  # WINEPREFIX tells wineloader.sh which Bottles prefix to use for yabridge-host.
-  home.sessionVariables = {
-    WINELOADER = "$HOME/.local/bin/wineloader.sh";
-    WINEPREFIX = "$HOME/.local/share/bottles/bottles/VST-Plugins-Default";
-  };
+  # No WINELOADER/WINEPREFIX environment here anymore, deliberately:
+  #   * yabridge resolves wine via the WINELOADER path baked into
+  #     yabridge-host.exe by the nixpkgs build — no env needed;
+  #   * the prefix is the wine default (~/.wine), which wineboot, winetricks,
+  #     wine-install.sh and recording-doctor all rely on.
+  # (The old environment.d + sessionVariables blocks pointed everything at
+  # the Bottles VST-Plugins-Default prefix; see docs/host-wine-migration.md.)
 }

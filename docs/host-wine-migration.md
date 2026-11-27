@@ -1,57 +1,105 @@
 # Plan: retire Bottles → clean host-wine yabridge setup
 
 **Audience:** a fresh agent session executing this with the user. No prior context
-required; everything needed is below. Verify anything marked **(verify)** — it was
-true at time of writing (2026-11-26) but nixpkgs moves.
+required; everything needed is below.
+
+**Revision 2 (2026-11-27):** all `(verify)` items checked against the nixpkgs
+revision the system actually evaluates (`b758f1622588…`, 2026-11-19, pinned in
+`nixos-config/flake.lock` — the `recording` path-input *follows* that input, so
+this flake's own lock is not what home-module sees). Two corrections and four
+user-requested additions folded in (see "Revisions" at the bottom).
+
+**Status:**
+- ✅ **Phases 1–2 COMPLETE (2026-11-27):** new stack switched clean; `~/.wine`
+  prefix created; EZdrummer 3 shell + 21 GB content migrated and adopted by
+  TPM; Valhalla ×3 installed; Scaler 3 installed (closing its chronic
+  failure — see "Scaler — RESOLVED"); yabridgectl re-pointed to the new
+  prefix; recording-doctor all-PASS incl. the exact baked-WINELOADER match.
+  Next: backups (`wine-backup`, `sources-backup`) → Phase 3 (reboot +
+  Bitwig acceptance) → Phase 4 (delete the 33 GB bottle).
+- ✅ Prerequisites done (2026-11-27): `make update && make switch` clean,
+  `recording-doctor` fully green (old Bottles stack, baseline for rollback),
+  `df` shows ~237 GiB free on `/`, `~/.local/share/bottles` = **33 GB**
+  (comfortable headroom for the double copy; ~100 GB would be tight).
+- ✅ Phase 1 config edits **implemented** (this revision): see "Phase 1 — what
+  changed" for the exact diffs-by-file; the host still needs `make switch`.
+- ⏳ Phases 2–4 are imperative host steps for the user; the agent drives, the
+  user runs anything touching `~/.wine`, the bottle, or Bitwig.
 
 ## Goal
 
 Windows VST plugins (EZdrummer 3, Valhalla ×3, Scaler 3) bridged into Bitwig via
 yabridge, hosted by **nixpkgs' own yabridge-patched wine**, with **no Bottles, no
 runner discovery, no wineloader shim**. Minimal config surface, declarative,
-doctor-verifiable.
+doctor-verifiable. All wine-adjacent tooling (wine, winetricks) comes from nix;
+nothing is installed imperatively into the environment.
 
-## Why this works (key insight, verified in nixpkgs master)
+## Why this works (verified against the live pin, not just master)
 
-- `pkgs.yabridge`'s package.nix defaults to `wine = wineWow64Packages.yabridge` —
-  a wine release patched specifically for yabridge — and its installPhase bakes
-  `WINELOADER="<that wine>/bin/wine"` into yabridge-host.exe via
-  `--replace-fail 'WINELOADER="wine"'`. **yabridge brings its own correct wine.**
+- `pkgs/by-name/ya/yabridge/package.nix` (pinned rev): `wine =
+  wineWow64Packages.yabridge` (line 16), and `postFixup` bakes
+  `WINELOADER="<that wine>/bin/wine"` into every `$out/bin/*.exe` via
+  `substituteInPlace --replace-fail 'WINELOADER="wine"'`. **yabridge brings its
+  own correct wine** — no env var, no wrapper. (It is `postFixup`, not
+  `installPhase` as originally written; cosmetic.)
 - The current setup overrides that with `WINELOADER=$HOME/.local/bin/wineloader.sh`
   (→ Bottles runners: kron4ek-wine-11.20-tkg etc.). That indirection caused every
   issue in the 2026-11 debugging saga: 32-bit dispatcher vs `/lib/ld-linux.so.2`,
   freetype/udev/wayland libs missing from the runner, stale-wineserver env
   inheritance, winetricks wrapper breakage.
-- `wineWowPackages` is deprecated upstream → `wineWow64Packages` (no 32-bit wine
-  binaries at all; WoW64 mode). **(verify)**
+- `wineWowPackages` **no longer exists** in the pinned tree
+  (`pkgs/top-level/all-packages.nix` defines only `winePackages`,
+  `wine64Packages`, `wineWow64Packages`). Use `wineWow64Packages.*`.
+- **Correction:** `pkgs.yabridge` does **not** put wine on PATH — its
+  `installPhase` only copies `yabridge-host.exe{,.so}`. The package to install
+  is **`pkgs.wineWow64Packages.yabridge`** (provides `bin/wine`,
+  `wineboot`, `winecfg`, `wineserver`). Since the *running* `yabridge-host.exe.so`
+  already hard-references that exact wine store path, it's already in the local
+  store → activation is instant, no wine rebuild.
+- `wineWow64Packages.yabridge` is `lib.dontDistribute` for non-`wineWow`
+  scopes (`wine-packages.nix:79-83`), but that is a binary-cache flag, **not**
+  an unfree gate — and `nixos-config/configuration.nix` already sets
+  `nixpkgs.config.allowUnfree = true` anyway. The stagingFull +
+  `sessionVariables.WINELOADER` fallback is dead weight; kept below only as an
+  emergency note.
 
-## Current-state inventory (all of this gets deleted or simplified)
+## Current-state inventory
 
-| Location | Piece |
-|---|---|
-| `nix-flakes/nixos-recording/home-module.nix` | `wineloader` package + `wine-runtime-libs` + `scripts/wineloader.sh` reference; `home.file.".local/bin/wineloader.sh"`; `xdg.configFile."environment.d/wineloader.conf"`; `sessionVariables { WINELOADER, WINEPREFIX }`; `bottles-overridden` in `home.packages`; `install-to-bottles`, `bottle-winetricks` packages; yabridge symlink farm in `home.file` (KEEP the farm — see below); `bitwig-studio-wrapped` LD_LIBRARY_PATH yabridge entry (KEEP) |
-| `nix-flakes/nixos-recording/scripts/` | `wineloader.sh`; `bottle-winetricks.sh`; `install-to-bottles.sh` (retune or delete); `doctor.sh` (rewrite wine section) |
-| `nix-flakes/nixos-recording/packages/` | `bottle-winetricks.nix`, `install-to-bottles.nix` |
-| system | nothing wine-related in `nixos-config` (verified: no `wine` anywhere in configuration.nix/modules) — good, nothing to remove |
-| mutable state | `~/.local/share/bottles/` (prefix + runners, ~GBs) — delete only at the very end |
+| Location | Piece | Fate |
+|---|---|---|
+| `home-module.nix` | `bottles-overridden` let-binding (l.12) + `home.packages` entry | delete |
+| `home-module.nix` | `wine-runtime-libs` + `wineloader` derivation (l.382–435) | delete |
+| `home-module.nix` | `install-to-bottles` + `bottle-winetricks` bindings (l.682–689) | replaced by `wine-install` + backup pkgs |
+| `home-module.nix` | `home.file.".local/bin/wineloader.sh"` (l.770) | delete (hm removes the symlink) |
+| `home-module.nix` | `xdg.configFile."environment.d/wineloader.conf"` + `sessionVariables { WINELOADER, WINEPREFIX }` (l.808–828) | delete |
+| `home-module.nix` | yabridge symlink farm (`~/.local/share/yabridge/*`) | **KEEP** |
+| `home-module.nix` | `bitwig-studio-wrapped` LD_LIBRARY_PATH `${pkgs.yabridge}/lib` | **KEEP** |
+| `home-module.nix` | `uhe-install` | extended: u-he **license sync** (see below) |
+| `scripts/` | `wineloader.sh`, `bottle-winetricks.sh` | delete |
+| `scripts/` | `install-to-bottles.sh` | replaced by `wine-install.sh` |
+| `scripts/` | `doctor.sh` | wine sections rewritten (host-wine checks) |
+| `packages/` | `bottle-winetricks.nix`, `install-to-bottles.nix` | delete |
+| `packages/` | NEW `wine-install.nix`, `wine-backup.nix`, `wine-restore.nix`, `sources-backup.nix`, `sources-restore.nix` | add |
+| `flake.nix` | `packages.${system}.install-to-bottles` / `bottle-winetricks` | replaced by the five new exports |
+| system | nothing wine-related in `nixos-config` (re-verified: zero hits) | — |
+| `nixos-module.nix` | `system.activationScripts.ld-linux-32` (l.127) | KEEP (harmless; other strays may need it) |
+| mutable | `~/.local/share/bottles/` (33 GB) | delete only in Phase 4 |
+| mutable | `~/.u-he/*/Support/com.u-he.*.user.txt` | stash into `sources/u-he-licenses/` (automatic, see below) |
+| sources | leftover extraction `sources/Diva-16519/` | **kept** — `UserPresets/` is unreadable from the agent sandbox and may hold user work; check on host before deleting (dir tree otherwise matches the tarball) |
 
-**Keep unchanged:** u-he native install (`uhe-install`, `.u-he/`), sosci
-(installer-managed), VCV/Pianoteq (native), the yabridge `home.file` symlink farm
-(chainloaders into `~/.local/share/yabridge/`), pipewire/audio config,
-`system.activationScripts.ld-linux-32` (harmless; other strays may need it).
+**Keep unchanged:** u-he native install otherwise, sosci (installer-managed),
+VCV/Pianoteq (native), the yabridge symlink farm, pipewire/audio config,
+`pkgs.innoextract` (still the last-resort Scaler escape hatch).
 
-## Prerequisites (do first, block on user if missing)
+## Prerequisites — DONE (2026-11-27)
 
-1. **Toontrack Product Manager (TPM)** — the EZdrummer 3 installer mechanism — is
-   saved in `nix-flakes/nixos-recording/sources/` (verify exact filename, then it
-   is used both to install the app and to detect the migrated content; see
-   "EZdrummer 3 strategy" below).
-2. Free space check: copying tens of GB of Toontrack content doubles disk usage
-   until the bottle is deleted (Phase 4). Use `cp -a`, NOT a move — the bottle is
-   the rollback path until Phase 3 is green. wine builds are also large
-   (~2 GB closure). **(verify** `df` headroom first.)
-3. `make switch` on current config = green, `recording-doctor` = green, Bitwig
-   currently loads the plugins (baseline to return to on rollback).
+1. TPM installer saved as `sources/Toontrack_Product_Manager_WIN.zip`
+   (**zip, not exe** — it contains
+   `Toontrack_Product_Manager_WIN/{Windows 7,8,10,11}/Toontrack Product Manager
+   Installer.exe`; `wine-install.sh` extracts and prefers the **Windows 10**
+   build, matching wine's default `win10` version).
+2. Disk: ~237 GiB free vs 33 GB of bottles → double-copy fits.
+3. Baseline green: `make switch` + `recording-doctor` all-PASS on the old stack.
 
 ## EZdrummer 3 strategy: migrate content, reinstall the shell over it
 
@@ -59,9 +107,8 @@ EZdrummer 3 pulls **tens of GB** of RDRI/SDII drum libraries via TPM. Re-downloa
 is slow and pointless: the content is plain files that migrate; only the
 app/registry shell needs re-creating. Order matters:
 
-1. **Discover what exists in the bottle** (paths below are candidates — confirm
-   sizes with `du` before copying, and note TPM may honor a custom library dir
-   recorded in its per-user config, checked in step 2):
+1. **Discover what exists in the bottle** (confirm sizes with `du` before
+   copying; TPM may honor a custom library dir recorded in its per-user config):
    ```bash
    BOTTLE="$HOME/.local/share/bottles/bottles/VST-Plugins-Default"
    du -sh "$BOTTLE/drive_c/Program Files/Toontrack" 2>/dev/null
@@ -77,156 +124,258 @@ app/registry shell needs re-creating. Order matters:
    cp -a "$BOTTLE/drive_c/Program Files/Common Files/Toontrack" \
          "$HOME/.wine/drive_c/Program Files/Common Files/"   # if it exists
    ```
-   - **Skip `drive_c/users/...` entirely.** Bottles used its own Windows username;
-     the new prefix's is `sam`, so per-user paths won't resolve where registry/App
-     config expects them — and the login token there is stale anyway (expect to
-     sign into TPM once). If a `find` in step 1 showed the RDRI library lives
-     under a per-user path (unusual but possible if the user relocated it),
-     instead: copy that dir to a SHARED location in the new prefix, and point
-     TPM's library path at it after install.
-3. **Reinstall over the top** with TPM (`sources/`): install the app; TPM scans
-   existing content and should mark libraries present (checksum-verify only).
-   If it insists on re-downloading a library that is clearly on disk, note the
-   path it expects and symlink or move accordingly, then re-check.
-4. `yabridgectl sync` — EZdrummer's `.vst3` will be registered from the fresh
-   install location.
+   - **Skip `drive_c/users/...` entirely.** Bottles used its own Windows
+     username; the new prefix's is `sam`, so per-user paths won't resolve where
+     registry/App config expects them — and the login token there is stale
+     anyway (expect to sign into TPM once). If the `find` in step 1 showed the
+     RDRI library lives under a per-user path (unusual), instead: copy that dir
+     to a SHARED location in the new prefix and point TPM's library path at it
+     after install.
+3. **Reinstall over the top** with TPM:
+   ```bash
+   wine-install sources/Toontrack_Product_Manager_WIN.zip
+   ```
+   (extracts → runs the Windows 10 installer → `yabridgectl sync` → doctor).
+   Install the app; TPM scans existing content and should mark libraries
+   present (checksum-verify only). If it insists on re-downloading a library
+   that is clearly on disk, note the path it expects and symlink or move
+   accordingly, then re-check.
+4. EZdrummer's `.vst3` gets registered from the fresh install location by the
+   sync inside `wine-install.sh` (or rerun `yabridgectl sync` after).
 
 Fallback (only if TPM refuses to adopt the migrated content): fresh download
 into `~/.wine` — accept the bandwidth hit; delete the copied dirs first so TPM
 sees a clean slate.
 
-## The open Scaler problem — and why it likely fixes itself
+## Scaler — RESOLVED (2026-11-27)
 
-Scaler 3's Inno installer reaches `Installing Scaler 3.` then aborts within ms
-under the **kron4ek tkg runner** (Delphi `eedfade` unwinds; `wineusb 0xc0000135`;
-stale `winemenubuilder` autostart key error 2; dotnet48 already present). The
-host-wine path changes every one of those variables (different wine build, clean
-prefix, no Bottles tuning). **Action:** after Phase 2, run Scaler's installer
-with logging regardless of outcome:
-```bash
-wine "$HOME/nix/nix-flakes/nixos-recording/sources/Scaler-3.4.0.exe" \
-  /VERYSILENT /SUPPRESSMSGBOXES /NORESTART '/LOG=c:\scaler.log'
-tail -60 ~/.wine/drive_c/scaler.log
-```
-If it still fails, the log finally gives a clean-wine failure reason (last
-resort: `innoextract -e -I app Scaler-3.4.0.exe -o /tmp/scaler` and copy the
-`.vst3` into `~/.wine/drive_c/Program Files/Common Files/VST3/` — plugin-only,
-content packs may need first-run download).
+The Scaler 3 Inno installer completed under the host-wine stack with the
+plain `wine-install -y ... /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+'/LOG=c:\scaler.log'` invocation; the kron4ek-tkg-specific abort never
+recurred — different wine build + clean prefix was sufficient, exactly as
+predicted in v1. The `innoextract` fallback was not needed. (Historical
+problem description retained in YABRIDGE-EZDRUMMER-SESSION.md.)
+
+**Clipboard finding from Scaler serial entry:** host→wine paste can fail in
+a long-lived Mango/wlroots session until XWayland's clipboard path is
+"warm" — XWayland misses offers made while it lacks focus, and `wl-paste`
+still works throughout (so it looks like a wine bug; `WINEDEBUG=+clipboard`
+shows nothing wrong). Not a stack defect: a focus click into the wine
+window before pasting, or any X-side clipboard round-trip (`printf x |
+nix-shell -p xclip --command 'DISPLAY=:0 xclip -selection clipboard -i'`),
+makes subsequent pastes work into wine and yabridge plugin GUIs alike.
 
 ## Execution steps
 
-### Phase 1 — deploy the new stack (config edits in `nix-flakes/nixos-recording`)
+### Phase 1 — deploy the new stack — **config edits IMPLEMENTED 2026-11-27**
 
-1. `home-module.nix`, in `let`:
-   - delete `wine-runtime-libs` and the `wineloader` derivation (and the
-     `# --- yabridge-bottles-wineloader ---` comment block);
-   - delete `bottle-winetricks` and `install-to-bottles` bindings.
-2. `home-module.nix`, in the config body:
-   - delete `home.file.".local/bin/wineloader.sh"`,
-     `xdg.configFile."environment.d/wineloader.conf"`, and the
-     `sessionVariables` block (both vars);
-   - `home.packages`: remove `bottles-overridden`, `wineloader`,
-     `install-to-bottles`, `bottle-winetricks`; ADD `pkgs.yabridge` (it puts the
-     yabridge-patched wine on PATH as `wine`? **(verify** — if not, add
-     `pkgs.wineWow64Packages.yabridge` explicitly; note that attr is marked
-     `dontDistribute` for non-wineWow builds, so if it trips
-     `allowUnfreePredicate`, use `pkgs.wineWow64Packages.stagingFull` and set
-     `sessionVariables.WINELOADER` to its `bin/wine`);
-   - KEEP all `~/.local/share/yabridge/*` symlink farm entries and the bitwig
-     wrapper's yabridge LD_LIBRARY_PATH prefix.
-3. Delete `scripts/wineloader.sh`, `scripts/bottle-winetricks.sh`,
-   `packages/bottle-winetricks.nix`. Delete or retune
-   `scripts/install-to-bottles.sh` → simplify to: confirm `wine` resolves,
-   `wine "<exe>" "$@"`, then `yabridgectl sync` (no bottle logic). If keeping it,
-   rename to `wine-install.sh`.
-4. `flake.nix`: drop the removed `packages.${system}` entries.
-5. `scripts/doctor.sh`: replace the entire "Wineloader / Bottles runners" and
-   "Wineloader end-to-end" sections with:
-   - `wine --version` on PATH succeeds (print which store path via
-     `readlink -f "$(command -v wine)"`);
-   - `$HOME/.wine/drive_c` exists (skip-warn if not yet created);
-   - `yabridgectl status` parses and lists ≥1 plugin per scan dir;
-   - delete the `WINEPREFIX` normalization block (now just `~/.wine` default).
-6. Docs: update `YABRIDGE-EZDRUMMER-SESSION.md` (module-organization table; add
-   problem row "Bottles runner stack replaced by nixpkgs yabridge-patched wine"),
-   and `nix-flakes/nixos-recording/sources/README.md` (drop wineloader/osci
-   bottles wording — osci-installer entry stays; it's not wine).
-7. `cd ~/nix/nixos-config && make switch` → must be clean; `recording-doctor`
-   will now FAIL the wine sections (prefix not created yet) — expected.
+What changed, per file (review with `git diff`; sources/ is gitignored so the
+Diva-16519 deletion does not show there):
+
+- `home-module.nix`:
+  - deleted: `bottles-overridden` let-binding + package entry;
+    `wine-runtime-libs`; `wineloader` derivation; `install-to-bottles` and
+    `bottle-winetricks` bindings + entries;
+    `home.file.".local/bin/wineloader.sh"`;
+    `xdg.configFile."environment.d/wineloader.conf"`; the whole
+    `sessionVariables` block;
+  - added to `home.packages`: `pkgs.wineWow64Packages.yabridge` (the *same*
+    wine build pkgs.yabridge bakes in — installers and bridge agree),
+    `pkgs.winetricks` (works unmodified now: it derives wine/wineserver from
+    the wine on PATH — the old wrapper was the only reason
+    `bottle-winetricks` existed), `wine-install`,
+    `wine-backup`, `wine-restore`, `sources-backup`, `sources-restore`;
+  - kept: yabridge symlink farm, bitwig wrapper, `pkgs.innoextract`;
+  - `uhe-install` extended with **bidirectional u-he license sync** (below).
+- `scripts/`: deleted `wineloader.sh`, `bottle-winetricks.sh`,
+  `install-to-bottles.sh`; added `wine-install.sh` (zip-aware replacement),
+  `wine-backup.sh`, `wine-restore.sh`, `sources-backup.sh`, `sources-restore.sh`;
+  `doctor.sh` wine sections rewritten (see below).
+- `packages/`: deleted `bottle-winetricks.nix`, `install-to-bottles.nix`;
+  added the five matching `.nix` wrappers (same `readFile ../scripts/*.sh`
+  convention; `wine-install.nix` keeps the "don't inject the tools we exercise"
+  design so PATH checks stay honest — only `coreutils`/`gnugrep`/`unzip` are
+  runtime inputs).
+- `flake.nix`: `packages.${system}` exports swapped accordingly.
+- `scripts/doctor.sh`: "Wineloader / Bottles runners" + "Wineloader
+  end-to-end" sections replaced by "Host wine" (wine on PATH + store path,
+  `yabridge-host.exe.so` must reference the *same* store path — catches
+  nixpkgs drift between pins), default-prefix check (`~/.wine/drive_c`,
+  skip-warn when absent), and a `yabridgectl status` check that FAILs if
+  bottle paths are still registered. WINEPREFIX normalization block deleted.
+- Docs: this file; `YABRIDGE-EZDRUMMER-SESSION.md` (org table + problem row);
+  `docs/bitwig-upgrade.md` (wineloader/bottle.yml references — the stale
+  wording is there, *not* in `sources/README.md` as originally planned);
+  `sources/README.md` (new consumers list).
+- `sources/Diva-16519/` (leftover manual extraction): intentionally NOT
+  deleted by the agent — `UserPresets/` and `install.sh` are unreadable from
+  the sandbox and `UserPresets` may contain user work. Host-side check
+  before deleting: `diff -rq <(tar tf Diva_148_16519_Linux.tar.xz | sort)
+  <(find Diva-16519 | sort)` and inspect `Diva-16519/Diva/UserPresets`.
+
+**Remaining Phase 1 host steps:**
+
+```bash
+# 1. finish the "no extracted artifacts" cleanup: the three loose
+#    Valhalla .exe files are root-owned leftovers (same bytes inside the
+#    adjacent .zips; wine-install.sh extracts on demand):
+sudo rm ~/nix/nix-flakes/nixos-recording/sources/Valhalla*Win_*.exe
+
+# 2. check the Diva-16519 leftover before deleting (UserPresets may hold
+#    real work — the sandbox couldn't read it):
+ls ~/nix/nix-flakes/nixos-recording/sources/Diva-16519/Diva/UserPresets/
+#    (if empty/only-bundled: rm -rf sources/Diva-16519)
+
+cd ~/nix/nixos-config && make switch   # must be clean
+recording-doctor                        # wine sections will FAIL/SKIP until ~/.wine exists — expected
+ls ~/nix/nix-flakes/nixos-recording/sources/u-he-licenses/*/   # license stash appeared
+```
 
 ### Phase 2 — create the prefix & install plugins (imperative, one-time)
 
 ```bash
 wineboot -i                 # creates ~/.wine (default prefix, default wine)
-winecfg                     # optional: set Win10 compat, confirm GUI renders
-wine winebug                # optional: pre-warn about mono/gecko dialogs, click Install
+winecfg                     # optional: confirm Win10, GUI renders
+                            # (mono/gecko dialogs: click Install)
 
-wine "$HOME/nix/nix-flakes/nixos-recording/sources/ValhallaRoomWin_V2_0_5.exe"
-wine "$HOME/nix/nix-flakes/nixos-recording/sources/ValhallaPlateWin_1_6_3b3.exe"
-wine "$HOME/nix/nix-flakes/nixos-recording/sources/ValhallaSupermassiveWin_V5_0_0.exe"
+wine-install sources/ValhallaRoomWin_V2_0_5.zip      # .zip input → extracts the .exe
+wine-install sources/ValhallaPlateWin_1_6_3b3.zip
+wine-install sources/ValhallaSupermassiveWin_V5_0_0.zip
 
 # EZdrummer 3: do the content migration FIRST (see "EZdrummer 3 strategy"),
-# then install via Toontrack Product Manager from sources/, then log in once.
-wine "$HOME/nix/nix-flakes/nixos-recording/sources/<toontrack-product-manager>.exe"
+# then: wine-install sources/Toontrack_Product_Manager_WIN.zip — then log in once.
 
-# Scaler: use the /LOG variant from "open problem" section
+# Scaler: DONE — installed clean; see "Scaler — RESOLVED" above
 
 yabridgectl sync && yabridgectl status     # should list 4-5 plugins from ~/.wine/drive_c
 ```
 
 Notes:
-- The old bottle is untouched, so nothing breaks mid-flight; old
-  `~/.vst3/yabridge` entries get re-pointed by `yabridgectl sync` (it rewrites
-  scan registrations).
-- If `yabridgectl status` still shows bottle paths, `yabridgectl remove` them or
-  just proceed to Phase 3 then re-sync.
-- Winetricks for anything the installers expect (vcredist is bundled by wine;
-  dotnet48 only if an installer log demands it): `winetricks` from nixpkgs will
-  use the same wine by default — no wrapper needed now.
+- The old bottle is untouched, so nothing breaks mid-flight; `wine-install.sh`
+  ends with `yabridgectl sync`, which rewrites scan registrations.
+- If `yabridgectl status` still shows bottle paths, `yabridgectl remove` them
+  (recording-doctor fails on that now) or proceed to Phase 3 then re-sync.
+- Winetricks: plain `winetricks <verb>` now (nixpkgs winetricks uses the same
+  wine by default). vcredist is bundled by wine; dotnet48 only if an installer
+  log demands it.
+- Licenses: Valhalla `.vkeyfile`s live in `sources/` (activate via the plugin
+  GUI as before); u-he `com.u-he.*.user.txt` sync is automatic in the
+  activation — see below.
+
+### Phase 2.5 — u-he license preservation (automatic, verify once)
+
+`uhe-install` (runs on every activation) now syncs license files both ways,
+never overwriting either side, and **locates them by `find` (case-insensitive,
+anywhere within the product dir up to depth 3, plus loose keys directly in
+`~/.u-he/`)** rather than assuming the exact `Support/` path:
+- installed `com.u-he*.user.txt` → `sources/u-he-licenses/<Product>/<relpath>`
+  (first copy wins — this stashes the current licenses);
+- stash → same relative location under `~/.u-he/<Product>/` (restores after a
+  fresh extraction; recreates `Support/` if the installer didn't).
+
+Verify after the first switch: `ls -R sources/u-he-licenses/` shows the
+`com.u-he.*.user.txt` files for every registered product (several may exist
+per product for name variations). If it prints the NOTE line instead, the
+keys aren't under `~/.u-he` where expected — `find ~/.u-he -iname '*.user.txt'`
+to locate them. `sources/` is gitignored wholesale, so the keys can't leak
+into git; `sources-backup` carries them off-machine.
+
+### Phase 2.7 — backups (rclone → wasabi:sideffectstudios)
+
+Four new tools, same semantics as `bitwig-backup`/`bitwig-restore`
+(additive `rclone copy --update` pushes; `--ignore-existing` pulls unless
+`-f`; `-n` dry-run everywhere; `AWS_PROFILE=wasabi` set in-script):
+
+| Tool | Local | Remote root |
+|---|---|---|
+| `sources-backup` / `sources-restore` | `~/nix/nix-flakes/nixos-recording/sources` | `wasabi:sideffectstudios/nixos-recording-sources` |
+| `wine-backup` / `wine-restore` | `~/.wine` | `wasabi:sideffectstudios/.wine` |
+
+Prefix-consistency handling: `wine-backup` runs `wineserver -k` first (copying
+a live prefix can capture torn registry hives); `wine-restore` does the same
+before pulling and prints a `wineboot`/`yabridgectl sync` reminder after.
+`sources-restore` only ever runs on a fresh machine — that's its purpose.
+
+Run `sources-backup` and (after Phase 3) `wine-backup` from the host;
+`-n` first if paranoid.
 
 ### Phase 3 — validate in Bitwig (acceptance criteria)
 
-1. Launch Bitwig from the session (env is now clean: no WINELOADER/WINEPREFIX).
-2. Rescan plugins. Per plugin: loads, GUI renders, audio passes.
-3. `~/.BitwigStudio/log/engine.log` free of `Plugin host died` for the bridged
+1. Log out/in or reboot (old session still exports WINELOADER/WINEPREFIX;
+   home-manager `sessionVariables` removal does not unset live shells).
+2. Launch Bitwig from the session (env is clean).
+3. Rescan plugins. Per plugin: loads, GUI renders, audio passes.
+4. `~/.BitwigStudio/log/engine.log` free of `Plugin host died` for the bridged
    set; `recording-doctor` fully green.
-4. Reboot once — confirms nothing depended on session-polluted env, and
-   wineserver autostart behaves with default prefix.
+5. Reboot confirms wineserver autostart behaves with the default prefix.
 
 ### Phase 4 — demolition (only after Phase 3 green)
 
 ```bash
-du -sh ~/.local/share/bottles          # document what's being freed
-rm -rf ~/.local/share/bottles          # user confirms first — their data
+wine-backup                                # off-site copy of the new prefix FIRST
+du -sh ~/.local/share/bottles              # 33 GB expected
+rm -rf ~/.local/share/bottles              # user confirms first — their data
 ```
-Optionally remove `pkgs.bottles` from any other config if the user stops using
-the app itself (they said they don't care about Bottles — ask once before
-deleting `bottles-overridden` usages beyond home.packages).
+The user said they don't care about Bottles the app; `bottles-overridden` is
+already gone from `home.packages` (Phase 1). If they want the GUI app back
+later, re-add a plain `pkgs.bottles` — it is NOT needed for this stack.
 
 ### Rollback
 
-`nixos-rebuild switch --rollback` + the bottle was never deleted until Phase 4 —
+`nixos-rebuild switch --rollback` (or `git checkout` the flake revert — the
+recording flake is a live path input) + the bottle is untouched until Phase 4 —
 full return to baseline (which currently works for all plugins except Scaler).
 
-## Decisions the fresh agent should ask the user (only these)
+## Decisions (updated)
 
-1. Default prefix `~/.wine` vs dedicated `~/.wine-yabridge` (default recommended
-   for minimal fuss; dedicated if they'll use wine for other apps later).
-2. If `wineWow64Packages.yabridge` trips unfree checks: `stagingFull` + explicit
-   `WINELOADER` sessionVar (slightly less "zero-config" but still declarative).
-3. Confirm `df` headroom before the tens-of-GB Toontrack copy (the plan keeps two
-   copies of the content alive until Phase 4 deletion).
+1. **Prefix:** default `~/.wine` — chosen (plan's recommendation; doctor +
+   scripts hardcode it). If they later want a dedicated prefix, that's a
+   `WINEPREFIX` sessionVar reintroduction; avoid.
+2. **stagingFull fallback:** moot (allowUnfree already true; wine already in
+   store). Keep in mind only if eval complains.
+3. **Disk:** verified — 237 GiB free vs 33 GB total bottle.
 
 ## Known gotchas discovered this session (don't re-litigate)
 
-- Pasted commands can carry hard newlines into variables — the doctor now
-  detects newline-corrupted `WINEPREFIX`; prefer `unset WINEPREFIX` over export
-  when testing.
+- Pasted commands can carry hard newlines into variables — prefer `unset WINEPREFIX`
+  over export when testing (the old doctor newline check is gone with the env vars).
 - A live `wineserver` inherits its env from whoever started it; after any
-  env-affecting change, `wineserver -k` before retesting GUI spawns.
-- Bottles prefixes have their OWN Windows username under `drive_c/users/` — never
-  copy per-user AppData across prefixes; migrate shared Program Files only and
-  redo app login (see EZdrummer strategy).
-- `writeShellApplication` uses `runtimeEnv` (NOT `makeWrapperArgs`) for exports,
-  long-name `bashOptions`, and shell scripts are kept in `scripts/*.sh` read via
-  `builtins.readFile` to avoid Nix-escaping bugs.
+  env-affecting change, `wineserver -k` before retesting GUI spawns
+  (`wine-backup`/`wine-restore` do this for you).
+- Bottles prefixes have their OWN Windows username under `drive_c/users/` —
+  never copy per-user AppData across prefixes; migrate shared Program Files
+  only and redo app login (see EZdrummer strategy).
+- `writeShellApplication` shellcheck-gates every script at BUILD time
+  (`failOnWarning = true`, style level): e.g. SC2088 (a word starting with
+  `~` inside double quotes) fails the drv. Worse: when the builder locale
+  can't encode an em dash (`\8212`) in the flagged source line, shellcheck
+  itself dies with a cryptic `commitBuffer: invalid argument` and hides the
+  real finding. Rule: use `$HOME`, not `~`, inside quoted strings, and run
+  `shellcheck scripts/*.sh` before `make switch` (for inline `text = ''`
+  blocks, pipe shebang + body through shellcheck).
+- `writeShellApplication` uses `runtimeEnv` (NOT `makeWrapperArgs`) for
+  exports, long-name `bashOptions`, and shell scripts are kept in
+  `scripts/*.sh` read via `builtins.readFile` to avoid Nix-escaping bugs.
+
+## Revisions
+
+- **2026-11-26 (v1):** original plan.
+- **2026-11-27 (v2):** verified all `(verify)` items against the live pin
+  (`b758f162…`); corrected the `pkgs.yabridge`-puts-wine-on-PATH assumption
+  (it doesn't → install `wineWow64Packages.yabridge`); TPM is a zip (Win10
+  exe inside); stale docs target was `docs/bitwig-upgrade.md`, not
+  `sources/README.md`. Added per user: `pkgs.winetricks` from nix;
+  zip-aware `wine-install.sh` (no pre-extracted artifacts kept in `sources/`);
+  u-he license stash/restore via `sources/u-he-licenses/`; sources + wine
+  prefix rclone backup/restore (wasabi `sideffectstudios/`); baseline
+  prereqs recorded green (33 GB bottles, ~237 GiB free). Phase 1 implemented.
+  Diva-16519 leftover flagged for a host-side check instead of deleted.
+- **2026-11-27 (v2b):** u-he license scan made location-agnostic (`find`,
+  case-insensitive, depth ≤3 under each product + loose `~/.u-he` keys,
+  relative-path mirroring, loud stashed/restored/WARN/NOTE output) after the
+  strict-glob version silently matched nothing; fixed the unescaped
+  `${STASH_COUNT:-0}` Nix-lambda eval crash (trap #3 again); fixed SC2088
+  tilde-in-quotes in doctor.sh that failed the recording-doctor build
+  behind a shellcheck em-dash `commitBuffer` crash. All scripts verified:
+  nix-eval of inline strings, `bash -n`, `shellcheck` clean, functional
+  stash/restore/idempotency run on the rendered script.

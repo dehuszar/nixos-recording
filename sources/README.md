@@ -8,9 +8,26 @@ Consumers live in this flake:
   home-module.nix
     - vcvrack-pro-src     RackPro-2.6.6-lin-x64.zip
     - pianoteqSrc         pianoteq_setup_v924.tar.xz
-    - uhe-install         Diva/Repro/Satin/Twangstrom/Uhbik tarballs
+    - uhe-install         Diva/Repro/Satin/Twangstrom/Uhbik tarballs +
+                          u-he-licenses/ (bidirectional stash for
+                          ~/.u-he/<Product>/Support/com.u-he.*.user.txt;
+                          uhe-install syncs it on every activation)
     - osci-installer-src  osci-installer  (license-activating installer for
                           sosci; run it once to install sosci itself)
+
+  scripts/wine-install.sh (wine-install)
+    - Windows installers for the host-wine prefix: run
+      `wine-install <file.zip|file.exe>` — the script extracts the .exe
+      from zips on demand (e.g. Toontrack_Product_Manager_WIN.zip →
+      Windows 10 installer), so DO NOT keep extracted copies committed or
+      lying around; keep only what you downloaded.
+    - ValhallaRoom/Plate/Supermassive, Scaler, TPM installers
+
+  scripts/sources-backup.sh / sources-restore.sh
+    - everything in this directory, to/from
+      wasabi:sideffectstudios/nixos-recording-sources (this dir is the
+      only off-machine copy of these blobs — run sources-backup after
+      adding any)
 
 Everything here except this README is gitignored — these are uncommitted,
 machine-local binaries.  After placing new files, `make switch` in

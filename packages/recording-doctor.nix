@@ -2,7 +2,7 @@
 #
 # IMPORTANT: most checks probe the *ambient* environment (what's on PATH,
 # env vars the session exported, symlinks the activations created), so the
-# tools being tested (bitwig, wineloader, yabridgectl, sosci, wl-clipboard)
+# tools being tested (bitwig, wine, yabridgectl, sosci, wl-clipboard)
 # are deliberately NOT added to runtimeInputs — otherwise the checks would
 # trivially pass inside the doctor's own wrapper.  Only the doctor's own
 # helper utilities go there.
