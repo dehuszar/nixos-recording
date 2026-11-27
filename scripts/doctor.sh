@@ -88,6 +88,28 @@ else
   skip "$HOME/.wine not created yet — run: wineboot -i (expected right after the switch)"
 fi
 
+# Scaler 3 composites its modal/registration UI through a DXGI swapchain and
+# blocks on vblank; wined3d stubs WaitForVBlank, so without DXVK in the prefix
+# the panel is unresponsive to mouse AND keyboard (docs/host-wine-migration.md,
+# "Scaler 3 — Phase 3 finding"). winetricks dxvk2030 (verb name = DXVK 2.3.0,
+# not a fork) installs it as native DLL overrides; a rebuilt prefix forgets it.
+if [ -d "$HOME/.wine/drive_c/Program Files/Scaler Music" ]; then
+  DLO=$(wine reg query 'HKCU\Software\Wine\DllOverrides' 2>/dev/null || true)
+  MISSING=""
+  for dll in dxgi d3d9 d3d10core d3d11; do
+    printf '%s' "$DLO" | grep -qiE "^[[:space:]]*${dll}[[:space:]]+REG_SZ[[:space:]]+native" || MISSING="$MISSING $dll"
+  done
+  if [ -z "$MISSING" ]; then
+    pass "DXVK overrides present in ~/.wine (dxgi/d3d9/d3d10core/d3d11 = native)"
+  elif printf '%s' "$DLO" | grep -q .; then
+    fail "DXVK overrides missing in ~/.wine:$MISSING — run: winetricks dxvk2030"
+  else
+    fail "HKCU\\Software\\Wine\\DllOverrides unreadable — run: winetricks dxvk2030 (Scaler 3 UI is dead without DXVK)"
+  fi
+else
+  skip "Scaler 3 not installed in ~/.wine — DXVK override check not applicable"
+fi
+
 section "yabridge"
 YB_DIR="$HOME/.local/share/yabridge"
 for f in \
