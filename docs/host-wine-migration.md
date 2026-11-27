@@ -10,21 +10,22 @@ this flake's own lock is not what home-module sees). Two corrections and four
 user-requested additions folded in (see "Revisions" at the bottom).
 
 **Status:**
-- ✅ **Phases 1–2 COMPLETE (2026-11-27):** new stack switched clean; `~/.wine`
-  prefix created; EZdrummer 3 shell + 21 GB content migrated and adopted by
-  TPM; Valhalla ×3 installed; Scaler 3 installed (closing its chronic
-  failure — see "Scaler — RESOLVED"); yabridgectl re-pointed to the new
-  prefix; recording-doctor all-PASS incl. the exact baked-WINELOADER match.
-  Next: backups (`wine-backup`, `sources-backup`) → Phase 3 (reboot +
-  Bitwig acceptance) → Phase 4 (delete the 33 GB bottle).
-- **YOU ARE HERE (end of Phase 2, 2026-11-27):** about to reboot for
-  Phase 3. `wine-backup` + `sources-backup` ✅ DONE. Remaining pre-reboot:
-  `git add -A && git commit` in `~/nix/nix-flakes/nixos-recording` (the
-  whole Phase 1 redesign is uncommitted working-tree state), then
-  `nix flake lock --update-input recording` in nixos-config if tracking by
-  rev; housekeeping: `sudo rm sources/Valhalla*Win_*.exe`, check
-  `sources/Diva-16519/Diva/UserPresets/` then decide. After reboot:
-  Phase 3 acceptance list below, then Phase 4.
+- ✅ **MIGRATION COMPLETE (2026-11-27):** Phases 1–4 all done. New stack
+  switched clean; `~/.wine` prefix created; EZdrummer 3 shell + 21 GB content
+  migrated and adopted by TPM; Valhalla ×3 installed + vkeys loaded; Scaler 3
+  installed, activated (required DXVK — see "Scaler 3 — Phase 3 finding");
+  yabridgectl re-pointed to the new prefix; `wine-backup` + `sources-backup`
+  pushed off-site; reboot → Phase 3 Bitwig acceptance green (all plugins
+  load, GUIs render, audio passes, no `Plugin host died`,
+  recording-doctor all-PASS incl. the exact baked-WINELOADER match and the
+  new DXVK-overrides check); Phase 4 executed — `~/.local/share/bottles`
+  (33 GB) deleted. Bottles is gone.
+- **YOU ARE HERE:** steady state. This doc is now the maintenance reference
+  for the host-wine stack. Gotchas worth knowing before touching anything:
+  the "Scaler 3 — Phase 3 finding" section (DXVK in the prefix is mandatory
+  for Scaler 3's UI — any rebuilt/`wine-restore`d prefix needs
+  `winetricks dxvk2030` rerun; recording-doctor now FAILs without it), and
+  the clipboard finding under "Scaler — RESOLVED".
 - ✅ Prerequisites done (2026-11-27): `make update && make switch` clean,
   `recording-doctor` fully green (old Bottles stack, baseline for rollback),
   `df` shows ~237 GiB free on `/`, `~/.local/share/bottles` = **33 GB**
@@ -432,3 +433,14 @@ full return to baseline (which currently works for all plugins except Scaler).
   behind a shellcheck em-dash `commitBuffer` crash. All scripts verified:
   nix-eval of inline strings, `bash -n`, `shellcheck` clean, functional
   stash/restore/idempotency run on the rendered script.
+- **2026-11-27 (v3):** Phases 3–4 executed; migration COMPLETE. Added
+  "Scaler 3 — Phase 3 finding: the UI needs DXVK in the prefix" — a full
+  day of elimination debugging (XEmbed focus theory, XWayland PointerRoot,
+  wine 9.21→11.x version bisect, WebView2, DPI, Xephyr, kron4ek-runner
+  cross-test, window-stack forensics via new pkgs.xdotool/xwininfo/xprop)
+  ending at: Scaler 3.4 composites modal UIs via DXGI swapchain; wined3d's
+  stubbed `WaitForVBlank` leaves the layer unresponsive to mouse AND
+  keyboard; `winetricks dxvk2030` (DXVK 2.3.0) fixes it. recording-doctor
+  gained a FAIL-when-missing DXVK-overrides check. Phase 4 done: bottles
+  deleted. Note: `/lib/ld-linux.so.2` was absent after the Phase-3 reboot
+  until the next `make switch` re-ran the activation script.
