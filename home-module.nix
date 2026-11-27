@@ -747,6 +747,14 @@ in
     pkgs.innoextract # unpack Inno Setup installers (Scaler/Valhalla-class)
                       # without running them:
                       #   innoextract -e -I app <setup.exe> -o /tmp/x
+    # X11/Wayland window diagnostics for the host-wine + yabridge stack.
+    # The Scaler 3 input saga (see docs/host-wine-migration.md) needed these
+    # repeatedly via `nix-shell -p xdotool`; installing them declaratively
+    # keeps them on PATH for recording-doctor-style debugging.  xwininfo/xprop
+    # are the post-xorg-split top-level names in the pinned nixpkgs.
+    pkgs.xdotool   # getwindowfocus / windowactivate / search / type
+    pkgs.xwininfo  # xwininfo -root -tree : window geometry + hierarchy
+    pkgs.xprop     # WM_CLASS / _NET_WM_WINDOW_TYPE of a given window id
   ];
 
   xdg.desktopEntries.stemdeck = {

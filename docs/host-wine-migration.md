@@ -173,6 +173,48 @@ window before pasting, or any X-side clipboard round-trip (`printf x |
 nix-shell -p xclip --command 'DISPLAY=:0 xclip -selection clipboard -i'`),
 makes subsequent pastes work into wine and yabridge plugin GUIs alike.
 
+## Scaler 3 — Phase 3 finding: the UI needs DXVK in the prefix (2026-11-27)
+
+After the Phase-3 reboot (clean host-wine env), Scaler 3 re-prompted for its
+license and the About→Registration panel was **completely unresponsive** —
+no caret, no keystrokes, buttons dead — both as the Bitwig plugin GUI and as
+the standalone, under wine-staging-9.21-yabridge, 11.0 stable, and 11.21
+unstable, under XWayland *and* under Xephyr.
+
+It was NOT a focus/compositor/clipboard issue, verified by elimination:
+`xdotool windowactivate/windowfocus` genuinely focused the window
+(`getwindowfocus` returned "Scaler 3", not the usual XWayland PointerRoot);
+hover produced the app's own I-beam over the edit field; and
+`WINEDEBUG=+keyboard` proved wine delivered the keys — Scaler was calling
+`ToUnicodeEx`/`VkKeyScanEx` on them. The real defect: Scaler 3.4 composites
+its modal/overlay layers via a DXGI swapchain and blocks on vblank; wined3d
+stubs that (`fixme:dxgi:dxgi_output_WaitForVBlank ... stub!` in every run's
+log), so the layer presents stale/ghost copies — the "twin" Scaler windows,
+the 12px strip popups floating over the UI, hit maps detached from rendered
+widgets. The whole session's symptom zoo.
+
+**Fix — matches the Scaler forum thread "Is Scaler 3 working in Linux?":**
+
+    winetricks dxvk2030
+
+(the verb name means DXVK **2.3.0** — it is upstream doitsujin/dxvk, not a
+fork; plain `dxvk`/2.4 was reported NOT to work for this). It installs
+`dxgi/d3d9/d3d10core/d3d11.dll` into the prefix as `native` overrides —
+verify with `wine reg query 'HKCU\Software\Wine\DllOverrides'`. The modal
+then takes clicks and keyboard; the serial entry and activation work,
+standalone and in Bitwig (same `~/.wine` state).
+
+Notes:
+- This is prefix-mutable state: survive `wine-backup`/`wine-restore`; a fresh
+  prefix must rerun the verb. Add to the Phase 2 install list.
+- The Valhalla re-prompts were unrelated to DXVK — load the `.vkey` files via
+  each plugin GUI's file dialog (mouse-only, works fine).
+- Session debris: `/lib/ld-linux.so.2` was missing after the reboot (the
+  `ld-linux-32` activation script had to rerun via `make switch`); the kron4ek
+  runner was never the problem (tested against `~/.wine` directly — same dead
+  modal); `pkgs.xdotool`/`pkgs.xwininfo`/`pkgs.xprop` added to `home.packages`
+  for exactly this kind of window-stack forensics.
+
 ## Execution steps
 
 ### Phase 1 — deploy the new stack — **config edits IMPLEMENTED 2026-11-27**
@@ -261,6 +303,9 @@ yabridgectl sync && yabridgectl status     # should list 4-5 plugins from ~/.win
 Notes:
 - The old bottle is untouched, so nothing breaks mid-flight; `wine-install.sh`
   ends with `yabridgectl sync`, which rewrites scan registrations.
+- **Add `winetricks dxvk2030` to this list for Scaler 3** — without DXVK in
+  the prefix its 3.4 UI layers are unresponsive (see "Scaler 3 — Phase 3
+  finding" above). Run it once per fresh prefix, before activating.
 - If `yabridgectl status` still shows bottle paths, `yabridgectl remove` them
   (recording-doctor fails on that now) or proceed to Phase 3 then re-sync.
 - Winetricks: plain `winetricks <verb>` now (nixpkgs winetricks uses the same
