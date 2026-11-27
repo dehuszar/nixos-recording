@@ -17,6 +17,14 @@ user-requested additions folded in (see "Revisions" at the bottom).
   prefix; recording-doctor all-PASS incl. the exact baked-WINELOADER match.
   Next: backups (`wine-backup`, `sources-backup`) → Phase 3 (reboot +
   Bitwig acceptance) → Phase 4 (delete the 33 GB bottle).
+- **YOU ARE HERE (end of Phase 2, 2026-11-27):** about to reboot for
+  Phase 3. `wine-backup` + `sources-backup` ✅ DONE. Remaining pre-reboot:
+  `git add -A && git commit` in `~/nix/nix-flakes/nixos-recording` (the
+  whole Phase 1 redesign is uncommitted working-tree state), then
+  `nix flake lock --update-input recording` in nixos-config if tracking by
+  rev; housekeeping: `sudo rm sources/Valhalla*Win_*.exe`, check
+  `sources/Diva-16519/Diva/UserPresets/` then decide. After reboot:
+  Phase 3 acceptance list below, then Phase 4.
 - ✅ Prerequisites done (2026-11-27): `make update && make switch` clean,
   `recording-doctor` fully green (old Bottles stack, baseline for rollback),
   `df` shows ~237 GiB free on `/`, `~/.local/share/bottles` = **33 GB**
