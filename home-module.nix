@@ -9,17 +9,68 @@
   ...
 }:
 let
-  # --- Bitwig Studio 6.1.7 (override nixpkgs version) ---
-  bitwig-studio6-overridden = pkgs.bitwig-studio6.overrideAttrs (oldAttrs: rec {
-    version = "6.1.7";
-    src = pkgs.fetchurl {
-      name = "bitwig-studio-${version}.deb";
-      url = "https://www.bitwig.com/dl/Bitwig%20Studio/${version}/installer_linux";
-      # TODO: Update this hash after downloading 6.1.7
-      # Run: nix hash file <downloaded-deb-file>
-      hash = "sha256-wuqS79fO4w73tslFrNhVB5fYHlEzKpdhzAlFPg8R16s=";
-    };
-  });
+  # --- Bitwig channel selection (options declared at the bottom of the
+  # config block; see options.recording.bitwig) ---
+  #
+  # "stable"  = the classic method: fetchurl of the .deb from Bitwig's
+  #             download redirector, pinned by version + hash.
+  # "beta"    = install the manually downloaded beta .deb sitting in
+  #             sources/.  Since the 6.2 betas Bitwig serves downloads
+  #             behind expiring session tokens, so no fetchurl URL works;
+  #             same pattern as vcvrack-pro-src below.
+  bitwigCfg = config.recording.bitwig;
+
+  # The flake's own sources/ dir (gitignored, so not in the store copy of
+  # the flake — hence the HOME dance, same as vcvrack-pro-src).
+  bitwig-sources-dir = "${builtins.getEnv "HOME"}/nix/nix-flakes/nixos-recording/sources";
+
+  # "bitwig-studio-6.2-beta-1.deb" -> "6.2-beta-1"
+  bitwig-beta-version = lib.removeSuffix ".deb" (lib.removePrefix "bitwig-studio-" bitwigCfg.betaDeb);
+
+  bitwig-beta-deb-path = "${bitwig-sources-dir}/${bitwigCfg.betaDeb}";
+
+  bitwig-studio6-overridden = pkgs.bitwig-studio6.overrideAttrs (
+    oldAttrs:
+    (
+      if bitwigCfg.channel == "stable" then
+        rec {
+          version = bitwigCfg.version;
+          src = pkgs.fetchurl {
+            name = "bitwig-studio-${version}.deb";
+            url = "https://www.bitwig.com/dl/Bitwig%20Studio/${version}/installer_linux";
+            hash = bitwigCfg.hash;
+          };
+        }
+      else
+        {
+          version = bitwig-beta-version;
+          src =
+            if builtins.pathExists bitwig-beta-deb-path then
+              builtins.path {
+                path = bitwig-beta-deb-path;
+                # keep the .deb suffix so stdenv picks the dpkg unpacker
+                name = "bitwig-studio-${bitwig-beta-version}.deb";
+              }
+            else
+              builtins.abort ''
+                recording.bitwig.channel = "beta" but ${bitwig-beta-deb-path}
+                does not exist. Download the beta .deb from your Bitwig account
+                (token-secured link), save it under sources/ (expected file
+                name: ${bitwigCfg.betaDeb}), or point recording.bitwig.betaDeb
+                at the file you downloaded instead.
+              '';
+        }
+    )
+    // {
+      # 6.2 betas bundle GTK4 splash/file-dialog binaries
+      # (show-splash-gtk / show-file-dialog-gtk); nixpkgs' bitwig-studio6
+      # only lists gtk3, so autoPatchelf fails without this.
+      buildInputs = oldAttrs.buildInputs or [ ] ++ [
+        pkgs.gtk4
+        pkgs.graphene
+      ];
+    }
+  );
 
   # --- VCV Rack Pro (proprietary) ---
   # Downloaded manually from vcvrack.com (requires Pro license).
@@ -457,7 +508,17 @@ let
   # against but cannot find through Bitwig's loader or nix-ld (which a
   # self-contained DAW binary bypasses).  Patched into DT_RUNPATH by
   # sosci-fixup below.
-  sosci-libs = [ pkgs.alsa-lib pkgs.stdenv.cc.cc.lib pkgs.curl pkgs.fontconfig pkgs.freetype pkgs.libglvnd pkgs.libx11 pkgs.libxext pkgs.libxrender ];
+  sosci-libs = [
+    pkgs.alsa-lib
+    pkgs.stdenv.cc.cc.lib
+    pkgs.curl
+    pkgs.fontconfig
+    pkgs.freetype
+    pkgs.libglvnd
+    pkgs.libx11
+    pkgs.libxext
+    pkgs.libxrender
+  ];
 
   # patchRpath <file> — append the store-library runpath without clobbering
   # whatever the vendor set (Bitwig's own bundle dirs, u-he, etc.).  The
@@ -717,139 +778,189 @@ let
   sources-restore = pkgs.callPackage ./packages/sources-restore.nix { };
 in
 {
-  home.packages = [
-    pianoteq
-    bitwig-studio-wrapped
-    pkgs.neural-amp-modeler-lv2
-    pkgs.yabridgectl
-    stemdeck
-    vcvrack-pro
-    # The exact wine pkgs.yabridge bakes into yabridge-host.exe — installers
-    # and the bridge use one identical build (bin/wine, wineboot, winecfg,
-    # wineserver on PATH).
-    pkgs.wineWow64Packages.yabridge
-    # Works unmodified now: plain winetricks derives wine/wineserver from the
-    # wine on PATH — the wrapper indirection was the only reason
-    # bottle-winetricks existed.
-    pkgs.winetricks
-    uhe-dependencies # GC root — keeps all u-he shared libraries alive
-    uhe-install # installer script (run manually or via activation)
-    osci-installer # license-activating installer/updater for sosci
-    bitwig-backup # rclone push of ~/Bitwig Studio + ~/.BitwigStudio to S3
-    bitwig-restore # additive restore (per-project/presets/all) from that backup
-    wine-backup # rclone push of ~/.wine to S3 (quiesces wineserver first)
-    wine-restore # additive restore of ~/.wine from S3
-    sources-backup # rclone push of sources/ (proprietary installers +
-    sources-restore # u-he licenses) — the un-gitignored-data safety net
-    recording-doctor # post-switch smoke tests for all of the above
-    wine-install # wine-install.sh <setup.exe|zip> — host-wine front-end
-                 # (extracts, installs, yabridgectl sync, doctor)
-    pkgs.innoextract # unpack Inno Setup installers (Scaler/Valhalla-class)
-                      # without running them:
-                      #   innoextract -e -I app <setup.exe> -o /tmp/x
-    # X11/Wayland window diagnostics for the host-wine + yabridge stack.
-    # The Scaler 3 input saga (see docs/host-wine-migration.md) needed these
-    # repeatedly via `nix-shell -p xdotool`; installing them declaratively
-    # keeps them on PATH for recording-doctor-style debugging.  xwininfo/xprop
-    # are the post-xorg-split top-level names in the pinned nixpkgs.
-    pkgs.xdotool   # getwindowfocus / windowactivate / search / type
-    pkgs.xwininfo  # xwininfo -root -tree : window geometry + hierarchy
-    pkgs.xprop     # WM_CLASS / _NET_WM_WINDOW_TYPE of a given window id
-  ];
+  options.recording.bitwig = {
+    channel = lib.mkOption {
+      type = lib.types.enum [
+        "stable"
+        "beta"
+      ];
+      default = "stable";
+      description = ''
+        Which Bitwig Studio build to install.
+        "stable": fetch the .deb from bitwig.com with version + hash
+        (the classic method, works for released versions).
+        "beta": install the locally downloaded beta .deb from the
+        flake's sources/ dir — required since 6.2 betas moved to
+        token-secured download URLs that fetchurl cannot follow.
+      '';
+    };
 
-  xdg.desktopEntries.stemdeck = {
-    name = "StemDeck";
-    genericName = "Stem Separator";
-    comment = "Local AI-powered audio stem separation";
-    exec = "stemdeck start";
-    icon = "audio-x-generic";
-    terminal = false;
-    categories = [
-      "AudioVideo"
-      "Audio"
-      "Music"
+    version = lib.mkOption {
+      type = lib.types.str;
+      default = "6.1.10";
+      example = "6.1.8";
+      description = ''
+        Stable Bitwig version. Only used when channel = "stable".
+        Bump together with hash: make bitwig-hash VERSION=x.y.z
+      '';
+    };
+
+    hash = lib.mkOption {
+      type = lib.types.str;
+      default = "sha256-wuqS79fO4w73tslFrNhVB5fYHlEzKpdhzAlFPg8R16s=";
+      description = ''
+        nix hash of the stable .deb. Only used when channel = "stable".
+      '';
+    };
+
+    betaDeb = lib.mkOption {
+      type = lib.types.str;
+      default = "bitwig-studio-6.2-beta-1.deb";
+      description = ''
+        File name (relative to the flake's sources/ dir) of the manually
+        downloaded beta .deb. Only used when channel = "beta". The package
+        version is derived from the file name by stripping the
+        bitwig-studio- prefix and .deb suffix.
+      '';
+    };
+  };
+
+  config = {
+    home.packages = [
+      pianoteq
+      bitwig-studio-wrapped
+      pkgs.neural-amp-modeler-lv2
+      pkgs.yabridgectl
+      stemdeck
+      vcvrack-pro
+      # The exact wine pkgs.yabridge bakes into yabridge-host.exe — installers
+      # and the bridge use one identical build (bin/wine, wineboot, winecfg,
+      # wineserver on PATH).
+      pkgs.wineWow64Packages.yabridge
+      # Works unmodified now: plain winetricks derives wine/wineserver from the
+      # wine on PATH — the wrapper indirection was the only reason
+      # bottle-winetricks existed.
+      pkgs.winetricks
+      uhe-dependencies # GC root — keeps all u-he shared libraries alive
+      uhe-install # installer script (run manually or via activation)
+      osci-installer # license-activating installer/updater for sosci
+      bitwig-backup # rclone push of ~/Bitwig Studio + ~/.BitwigStudio to S3
+      bitwig-restore # additive restore (per-project/presets/all) from that backup
+      wine-backup # rclone push of ~/.wine to S3 (quiesces wineserver first)
+      wine-restore # additive restore of ~/.wine from S3
+      sources-backup # rclone push of sources/ (proprietary installers +
+      sources-restore # u-he licenses) — the un-gitignored-data safety net
+      recording-doctor # post-switch smoke tests for all of the above
+      wine-install
+      # wine-install.sh <setup.exe|zip> — host-wine front-end
+      # (extracts, installs, yabridgectl sync, doctor)
+      pkgs.innoextract # unpack Inno Setup installers (Scaler/Valhalla-class)
+      # without running them:
+      #   innoextract -e -I app <setup.exe> -o /tmp/x
+      # X11/Wayland window diagnostics for the host-wine + yabridge stack.
+      # The Scaler 3 input saga (see docs/host-wine-migration.md) needed these
+      # repeatedly via `nix-shell -p xdotool`; installing them declaratively
+      # keeps them on PATH for recording-doctor-style debugging.  xwininfo/xprop
+      # are the post-xorg-split top-level names in the pinned nixpkgs.
+      pkgs.xdotool # getwindowfocus / windowactivate / search / type
+      pkgs.xwininfo # xwininfo -root -tree : window geometry + hierarchy
+      pkgs.xprop # WM_CLASS / _NET_WM_WINDOW_TYPE of a given window id
     ];
-    type = "Application";
+
+    xdg.desktopEntries.stemdeck = {
+      name = "StemDeck";
+      genericName = "Stem Separator";
+      comment = "Local AI-powered audio stem separation";
+      exec = "stemdeck start";
+      icon = "audio-x-generic";
+      terminal = false;
+      categories = [
+        "AudioVideo"
+        "Audio"
+        "Music"
+      ];
+      type = "Application";
+    };
+
+    xdg.desktopEntries.pianoteq = {
+      name = "Pianoteq";
+      genericName = "Virtual Piano";
+      comment = "Physical modelling piano by Modartt";
+      exec = "Pianoteq";
+      icon = "audio-x-generic";
+      terminal = false;
+      categories = [
+        "AudioVideo"
+        "Audio"
+        "Music"
+      ];
+      type = "Application";
+    };
+
+    xdg.desktopEntries.vcvrack-pro = {
+      name = "VCV Rack Pro";
+      genericName = "Virtual Modular Synthesizer";
+      comment = "Professional virtual modular synthesizer by VCV";
+      exec = "RackPro";
+      icon = "vcvrack-pro";
+      terminal = false;
+      categories = [
+        "AudioVideo"
+        "Audio"
+        "Music"
+      ];
+      type = "Application";
+    };
+
+    # Symlink CLAP and VST3 bundles into user plugin directories so Bitwig
+    # (and other DAWs) can discover them.
+    home.file = {
+      ".clap/VCV Rack 2.clap".source = "${vcvrack-pro}/share/clap/VCV Rack 2.clap";
+      ".vst3/VCV Rack 2.vst3".source = "${vcvrack-pro}/share/vst3/VCV Rack 2.vst3";
+      ".vst3/Pianoteq 9.vst3".source = "${pianoteq}/share/vst3/Pianoteq 9.vst3";
+
+      # yabridge wineloader entry REMOVED (was: ".local/bin/wineloader.sh"):
+      # nixpkgs' yabridge bakes its own WINELOADER into yabridge-host.exe.
+
+      # Symlink yabridge chainloaders into ~/.local/share/yabridge/ so
+      # yabridgctl can find them (it scans this directory by default).
+      # Note: nixpkgs puts the .so files directly in $out/lib/, not $out/lib/yabridge/.
+      ".local/share/yabridge/libyabridge-chainloader-vst2.so".source =
+        "${pkgs.yabridge}/lib/libyabridge-chainloader-vst2.so";
+      ".local/share/yabridge/libyabridge-chainloader-vst3.so".source =
+        "${pkgs.yabridge}/lib/libyabridge-chainloader-vst3.so";
+      ".local/share/yabridge/libyabridge-chainloader-clap.so".source =
+        "${pkgs.yabridge}/lib/libyabridge-chainloader-clap.so";
+
+      # The actual plugin libraries that the chainloaders dlopen().
+      # The chainloader searches for these next to yabridge-host.exe.
+      ".local/share/yabridge/libyabridge-vst2.so".source = "${pkgs.yabridge}/lib/libyabridge-vst2.so";
+      ".local/share/yabridge/libyabridge-vst3.so".source = "${pkgs.yabridge}/lib/libyabridge-vst3.so";
+      ".local/share/yabridge/libyabridge-clap.so".source = "${pkgs.yabridge}/lib/libyabridge-clap.so";
+
+      # WINE-side host executables for Windows VST bridging.
+      ".local/share/yabridge/yabridge-host.exe".source = "${pkgs.yabridge}/bin/yabridge-host.exe";
+      ".local/share/yabridge/yabridge-host.exe.so".source = "${pkgs.yabridge}/bin/yabridge-host.exe.so";
+    };
+
+    # Install u-he plugins to ~/.u-he/<Product>/ (mutable, writable) and
+    # create VST3/CLAP symlinks pointing there.  The installer is
+    # idempotent: skips extraction if the .so already exists, but always
+    # re-patchelfs and re-creates symlinks so rpath updates propagate.
+    home.activation.installUhePlugins = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run ${uhe-install}/bin/uhe-install
+    '';
+
+    home.activation.sosciInstallFixup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run ${sosci-install-fixup}/bin/sosci-install-fixup
+    '';
+
+    # No WINELOADER/WINEPREFIX environment here anymore, deliberately:
+    #   * yabridge resolves wine via the WINELOADER path baked into
+    #     yabridge-host.exe by the nixpkgs build — no env needed;
+    #   * the prefix is the wine default (~/.wine), which wineboot, winetricks,
+    #     wine-install.sh and recording-doctor all rely on.
+    # (The old environment.d + sessionVariables blocks pointed everything at
+    # the Bottles VST-Plugins-Default prefix; see docs/host-wine-migration.md.)
   };
-
-  xdg.desktopEntries.pianoteq = {
-    name = "Pianoteq";
-    genericName = "Virtual Piano";
-    comment = "Physical modelling piano by Modartt";
-    exec = "Pianoteq";
-    icon = "audio-x-generic";
-    terminal = false;
-    categories = [
-      "AudioVideo"
-      "Audio"
-      "Music"
-    ];
-    type = "Application";
-  };
-
-  xdg.desktopEntries.vcvrack-pro = {
-    name = "VCV Rack Pro";
-    genericName = "Virtual Modular Synthesizer";
-    comment = "Professional virtual modular synthesizer by VCV";
-    exec = "RackPro";
-    icon = "vcvrack-pro";
-    terminal = false;
-    categories = [
-      "AudioVideo"
-      "Audio"
-      "Music"
-    ];
-    type = "Application";
-  };
-
-  # Symlink CLAP and VST3 bundles into user plugin directories so Bitwig
-  # (and other DAWs) can discover them.
-  home.file = {
-    ".clap/VCV Rack 2.clap".source = "${vcvrack-pro}/share/clap/VCV Rack 2.clap";
-    ".vst3/VCV Rack 2.vst3".source = "${vcvrack-pro}/share/vst3/VCV Rack 2.vst3";
-    ".vst3/Pianoteq 9.vst3".source = "${pianoteq}/share/vst3/Pianoteq 9.vst3";
-
-    # yabridge wineloader entry REMOVED (was: ".local/bin/wineloader.sh"):
-    # nixpkgs' yabridge bakes its own WINELOADER into yabridge-host.exe.
-
-    # Symlink yabridge chainloaders into ~/.local/share/yabridge/ so
-    # yabridgctl can find them (it scans this directory by default).
-    # Note: nixpkgs puts the .so files directly in $out/lib/, not $out/lib/yabridge/.
-    ".local/share/yabridge/libyabridge-chainloader-vst2.so".source =
-      "${pkgs.yabridge}/lib/libyabridge-chainloader-vst2.so";
-    ".local/share/yabridge/libyabridge-chainloader-vst3.so".source =
-      "${pkgs.yabridge}/lib/libyabridge-chainloader-vst3.so";
-    ".local/share/yabridge/libyabridge-chainloader-clap.so".source =
-      "${pkgs.yabridge}/lib/libyabridge-chainloader-clap.so";
-
-    # The actual plugin libraries that the chainloaders dlopen().
-    # The chainloader searches for these next to yabridge-host.exe.
-    ".local/share/yabridge/libyabridge-vst2.so".source = "${pkgs.yabridge}/lib/libyabridge-vst2.so";
-    ".local/share/yabridge/libyabridge-vst3.so".source = "${pkgs.yabridge}/lib/libyabridge-vst3.so";
-    ".local/share/yabridge/libyabridge-clap.so".source = "${pkgs.yabridge}/lib/libyabridge-clap.so";
-
-    # WINE-side host executables for Windows VST bridging.
-    ".local/share/yabridge/yabridge-host.exe".source = "${pkgs.yabridge}/bin/yabridge-host.exe";
-    ".local/share/yabridge/yabridge-host.exe.so".source = "${pkgs.yabridge}/bin/yabridge-host.exe.so";
-  };
-
-  # Install u-he plugins to ~/.u-he/<Product>/ (mutable, writable) and
-  # create VST3/CLAP symlinks pointing there.  The installer is
-  # idempotent: skips extraction if the .so already exists, but always
-  # re-patchelfs and re-creates symlinks so rpath updates propagate.
-  home.activation.installUhePlugins = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    run ${uhe-install}/bin/uhe-install
-  '';
-
-  home.activation.sosciInstallFixup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    run ${sosci-install-fixup}/bin/sosci-install-fixup
-  '';
-
-  # No WINELOADER/WINEPREFIX environment here anymore, deliberately:
-  #   * yabridge resolves wine via the WINELOADER path baked into
-  #     yabridge-host.exe by the nixpkgs build — no env needed;
-  #   * the prefix is the wine default (~/.wine), which wineboot, winetricks,
-  #     wine-install.sh and recording-doctor all rely on.
-  # (The old environment.d + sessionVariables blocks pointed everything at
-  # the Bottles VST-Plugins-Default prefix; see docs/host-wine-migration.md.)
 }

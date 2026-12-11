@@ -3,9 +3,25 @@
 The Bitwig package lives in **this flake's `home-module.nix`**
 (`bitwig-studio6-overridden` + `bitwig-studio-wrapped`).  nixpkgs ships
 `bitwig-studio6` at an older point version; we override `version` + `src`
-to pin whatever we actually run (currently 6.1.7).
+to pin whatever we actually run.
 
-## Procedure
+Which build gets installed is a **home-manager option**:
+
+```nix
+recording.bitwig.channel = "beta";   # default: "stable"
+```
+
+- `"stable"` — fetches `recording.bitwig.version` (+ `hash`) from
+  bitwig.com with `fetchurl` (the classic method, works for GA releases).
+- `"beta"` — installs the manually downloaded beta .deb from `sources/`.
+  Since 6.2 the betas moved behind expiring session-token download URLs,
+  so `fetchurl` can no longer reach them; the old
+  `nix-flakes/bitwig-studio-beta` flake is obsolete for this reason.
+  The deb's file name (`bitwig-studio-<version>.deb`, default
+  `bitwig-studio-6.2-beta-1.deb`, override with
+  `recording.bitwig.betaDeb`) becomes the package version.
+
+## Procedure — stable bump
 
 1. **Fetch + hash the new .deb** (uses the immutable archive URL — do NOT
    point `src` at the `bitwig.com/dl/.../installer_linux` redirector; it
@@ -35,10 +51,36 @@ to pin whatever we actually run (currently 6.1.7).
 4. Commit the flake, then bump the `recording` input lock in nixos-config
    (`nix flake lock --update-input recording`) if you track it by rev.
 
+## Procedure — new beta release
+
+1. Download the Linux .deb from the token-secured link in your Bitwig
+   account / beta announcement (must be done in a browser; curl won't
+   survive the redirect).
+2. Drop it in `sources/` (e.g. `sources/bitwig-studio-6.2-beta-2.deb`).
+3. In nixos-config's `home.nix`:
+
+   ```nix
+   recording.bitwig.channel = "beta";
+   recording.bitwig.betaDeb = "bitwig-studio-6.2-beta-2.deb";  # if not -beta-1
+   ```
+
+4. `make switch`, then run `recording-doctor` and rescan plugins as
+   above.  No hashes involved — the local path is the pin.
+5. Run `sources-backup` so the deb lands off-machine with the rest of
+   `sources/`.
+
+To go back to GA: delete/flip the `channel` line (default is `"stable"`).
+
 ## History / why the wrapper exists
 
 - 2026-xx: original 6.1.1 override (when this config lived in
   nixos-config/modules/desktop/recording.nix, since moved here).
+- 6.2 betas: token-secured downloads killed fetch-ability → added the
+  `recording.bitwig.channel` option (deb from `sources/` for beta).
+  The override also appends `gtk4` + `graphene` to `buildInputs` —
+  6.2 ships `show-splash-gtk`/`show-file-dialog-gtk` linked against
+  GTK4, which nixpkgs' `bitwig-studio6` (gtk3-only) doesn't cover;
+  autoPatchelf fails without them on either channel.
 - `bitwig-studio-wrapped` (symlinkJoin + wrapProgram) exports
   `RACK_SYSTEM_DIR` + `LD_LIBRARY_PATH` so VCV Rack's CLAP/VST3 and the
   yabridge chainloaders resolve inside Bitwig's process.

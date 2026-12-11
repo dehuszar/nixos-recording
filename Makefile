@@ -25,6 +25,9 @@ sources-prefetch: sources/pianoteq_setup_v924.tar.xz
 # home-module.nix pins bitwig-studio6 via overrideAttrs.  Prefer the
 # immutable archive URL (downloads.bitwig.com) over the bitwig.com
 # redirector so the pinned src can never silently change contents.
+# Only applies to channel = "stable"; betas are token-secured and install
+# from sources/ instead (recording.bitwig.channel = "beta", see
+# docs/bitwig-upgrade.md).
 # Usage: make bitwig-hash VERSION=6.1.8
 
 bitwig-hash:

@@ -7,6 +7,10 @@ Consumers live in this flake:
 
   home-module.nix
     - vcvrack-pro-src     RackPro-2.6.6-lin-x64.zip
+    - bitwig beta deb     bitwig-studio-<version>.deb (default
+                          bitwig-studio-6.2-beta-1.deb) — used when
+                          `recording.bitwig.channel = "beta"`; see
+                          docs/bitwig-upgrade.md
     - pianoteqSrc         pianoteq_setup_v924.tar.xz
     - uhe-install         Diva/Repro/Satin/Twangstrom/Uhbik tarballs +
                           u-he-licenses/ (bidirectional stash for
